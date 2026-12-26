@@ -83,7 +83,18 @@
   function Renderer(canvas) {
     this.canvas = canvas;
     var opts = { antialias: true, alpha: false, depth: true, preserveDrawingBuffer: false };
-    var gl = canvas.getContext('webgl', opts) || canvas.getContext('experimental-webgl', opts);
+    /* Prefer WebGL 2 (faster, modern drivers), fall back to WebGL 1 for old
+       Android WebView / GPUs. Shaders are GLSL ES 1.00, valid in both contexts. */
+    var gl = null;
+    this.glVersion = 0;
+    try {
+      gl = canvas.getContext('webgl2', opts);
+      if (gl) this.glVersion = 2;
+    } catch (e2) { gl = null; }
+    if (!gl) {
+      gl = canvas.getContext('webgl', opts) || canvas.getContext('experimental-webgl', opts);
+      if (gl) this.glVersion = 1;
+    }
     if (!gl) throw new Error('WebGL недоступен в этом WebView');
     this.gl = gl;
     this.meshProg = makeProgram(gl, MESH_VS, MESH_FS);

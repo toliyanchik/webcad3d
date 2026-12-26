@@ -54,9 +54,11 @@ var dom = new JSDOM(fs.readFileSync(path.join(webDir, 'index.html'), 'utf8'), {
     window.URL.revokeObjectURL = function () { };
     window.confirm = function () { return true; };
     window.fakeGL = fakeGL();
+    window._glContextRequests = [];
     window.HTMLCanvasElement.prototype.getContext = function (type) {
+      window._glContextRequests.push(type);
       if (type === 'webgl' || type === 'experimental-webgl') return window.fakeGL;
-      return null;
+      return null; /* simulate a device without WebGL2 */
     };
     Object.defineProperty(window.HTMLCanvasElement.prototype, 'clientWidth', { get: function () { return 800; } });
     Object.defineProperty(window.HTMLCanvasElement.prototype, 'clientHeight', { get: function () { return 600; } });
@@ -98,6 +100,15 @@ async function run() {
   assert(App.renderer, 'renderer created');
   assert.strictEqual(App.objects.length, 2, 'demo scene has 2 objects');
   console.log('  init/demo scene: ' + App.objects.map(function (o) { return o.name; }).join(', ') + ' — OK');
+  // WebGL2 is tried first, WebGL1 is the fallback for old WebViews / GPUs
+  assert(win._glContextRequests[0] === 'webgl2', 'renderer requests WebGL2 first');
+  assert(App.renderer.glVersion === 1, 'falls back to WebGL1 when WebGL2 is unavailable');
+  var c2 = doc.createElement('canvas');
+  var gl2 = fakeGL();
+  c2.getContext = function (type) { return type === 'webgl2' ? gl2 : null; };
+  var r2 = new CAD.Renderer(c2);
+  assert(r2.glVersion === 2, 'uses WebGL2 when available');
+  console.log('  WebGL2 preferred, WebGL1 fallback — OK');
 
   // wait for wasm
   for (var i = 0; i < 100 && !App.wasmReady; i++) await sleep(20);
@@ -171,6 +182,20 @@ async function run() {
   assert(Math.abs(baseH * vase.scale[2] - 60) < 0.01, 'size H -> 60 mm, got ' + (baseH * vase.scale[2]));
   assert(Math.abs(vase.scale[0] - 40 / baseW) < 1e-3, 'scale derived from mm size');
   console.log('  size edit in mm (W/H) — OK');
+
+  // size sliders (mm) sync with numeric fields and geometry
+  var slW = $('pr-w-r');
+  assert(slW, 'width slider exists');
+  assert(Math.abs(parseFloat(slW.value) - 40) < 0.01, 'slider reflects width: ' + slW.value);
+  slW.value = '55';
+  slW.dispatchEvent(new win.Event('input', { bubbles: true }));
+  slW.dispatchEvent(new win.Event('change', { bubbles: true }));
+  assert(Math.abs(baseW * vase.scale[0] - 55) < 0.01, 'slider sets width 55mm: ' + (baseW * vase.scale[0]));
+  assert(Math.abs(parseFloat($('pr-w').value) - 55) < 0.01, 'number field synced with slider: ' + $('pr-w').value);
+  assert(parseFloat(slW.max) >= 55, 'slider max covers size: ' + slW.max);
+  var slH = $('pr-h-r');
+  assert(Math.abs(parseFloat(slH.value) - 60) < 0.01, 'height slider reflects 60mm: ' + slH.value);
+  console.log('  size sliders (mm) — OK');
 
   // drag-to-move in viewport (move mode) + undo
   var btnMove = $('btn-move');

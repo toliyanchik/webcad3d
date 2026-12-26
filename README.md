@@ -18,7 +18,7 @@
 - **Эскиз → выдавливание:** прямоугольник, круг, многоугольник, звезда (с настройкой размеров и высоты).
 - **Тела вращения:** бочка, ваза, купол, катушка.
 - **Булевы операции CSG:** объединение, вычитание (A − B), пересечение (BSP-алгоритм).
-- **Свойства объектов:** позиция (X/Y/Z), **размер в мм (Ш×Г×В)**, поворот (X/Y/Z), масштаб (X/Y/Z), имя,
+- **Свойства объектов:** позиция (X/Y/Z), **размер в мм (Ш×Г×В)** — полями и **ползунками**, поворот (X/Y/Z), масштаб (X/Y/Z), имя,
   «Применить» (запекание трансформаций), «На стол» (сброс на Z=0 и центрирование), дублирование.
 - **Перемещение мышью/пальцем:** кнопка «✥ Двигать» в нижней панели — тяните объект по столу (X/Y).
 - **Скачать 3D-модель:** кнопка «STL» в верхней панели или «Файл» → «Экспорт STL» / «Экспорт OBJ».
@@ -65,13 +65,13 @@
 | JavaScript | только ES5-синтаксис (`var`, `function`), без `?.`, `??`, `??=`, optional chaining, `let/const`, шаблонных строк, `.flat()`, `Object.fromEntries` и т.п. |
 | WASM | `clang --target=wasm32 -mcpu=mvp`; в CI проверяется `wasm-validate` с отключёнными post-MVP фичами (bulk-memory, sign-ext, sat-float-to-int, mutable-globals, multi-value, reference-types, SIMD) |
 | Загрузка WASM | base64 в `js/slicer_wasm.js` → `WebAssembly.instantiate` (не требует `fetch` на `file://`) |
-| Графика | WebGL 1, GLSL ES 1.00, без расширений и WebGL2 — максимальная совместимость со старыми WebView/GPU (WebGL2 есть не на всех устройствах с Chrome 67, а нужных возможностей WebGL2 не требуется) |
+| Графика | **WebGL 2**, если доступен (Android 8.1+ / свежие драйверы), автоматический откат на **WebGL 1** (старые WebView/GPU); GLSL ES 1.00, без расширений |
 | CSS | без `gap` у flexbox, `inset`, `clamp()`, `aspect-ratio`, `:is()`, `env()`; CSS-переменные (Chrome 49+) |
 | Скрипты | классические `<script>`, без ES-модулей и сборщиков |
 | Скачивание файлов | в браузере — Blob + `<a download>`; в Android — JS-мост `window.AndroidCAD.saveFile()` (MediaStore на API 29+, папка приложения на старых) |
 | Импорт файлов | `<input type="file">` + `WebChromeClient.onShowFileChooser` в Android |
-| Android | `minSdk 21`, `targetSdk 34`, без AndroidX, тема `Theme.Material`, кнопка «Назад» уходит в JS (`CAD.app.handleBack()`) |
-| APK | собирается в GitHub Actions (JDK 17, Gradle 8.9, AGP 8.5.2), подписан постоянным ключом из Secrets; `versionCode` растёт автоматически |
+| Android | `minSdk 21` (Android 5.0+), проверено под **Android 8.1 (API 27) / WebView 67**, `targetSdk 34`, без AndroidX, тема `Theme.Material`, `hardwareAccelerated=true`, кнопка «Назад» уходит в JS (`CAD.app.handleBack()`) |
+| APK | собирается в GitHub Actions (JDK 17, Gradle 8.9, AGP 8.5.2), подписан v1+v2 постоянным ключом из Secrets (работает и на Android 8.1); `versionCode` растёт автоматически |
 
 ## Структура репозитория
 

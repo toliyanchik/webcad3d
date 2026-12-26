@@ -224,7 +224,8 @@
   function updateInfo() {
     var tris = 0, i;
     for (i = 0; i < App.objects.length; i++) if (App.objects[i].visible) tris += App.objects[i].mesh.count / 3;
-    setStatus('Объектов: ' + App.objects.length + ' · треугольников: ' + tris);
+    setStatus('Объектов: ' + App.objects.length + ' · треугольников: ' + tris +
+      (App.renderer ? ' · WebGL ' + (App.renderer.glVersion || 1) : ''));
   }
 
   function afterSceneChange(refreshLists) {
@@ -773,9 +774,12 @@
     $('pr-sy').value = +ob.scale[1].toFixed(3);
     $('pr-sz').value = +ob.scale[2].toFixed(3);
     var bs = baseSize(ob);
-    $('pr-w').value = +(bs[0] * ob.scale[0]).toFixed(2);
-    $('pr-d').value = +(bs[1] * ob.scale[1]).toFixed(2);
-    $('pr-h').value = +(bs[2] * ob.scale[2]).toFixed(2);
+    for (var ai = 0; ai < 3; ai++) {
+      var sz = bs[ai] * ob.scale[ai];
+      var nEl = $(SIZE_IDS[ai]);
+      if (nEl) nEl.value = +sz.toFixed(2);
+      setSizeSlider(SIZE_SLIDER_IDS[ai], sz);
+    }
   }
 
   /* untransformed mesh size along local axes (mm) */
@@ -788,41 +792,83 @@
     ];
   }
 
+  var SIZE_IDS = ['pr-w', 'pr-d', 'pr-h'];
+  var SIZE_SLIDER_IDS = ['pr-w-r', 'pr-d-r', 'pr-h-r'];
+  var SCALE_IDS = ['pr-sx', 'pr-sy', 'pr-sz'];
+
+  function setSizeSlider(slId, size) {
+    var sl = $(slId);
+    if (!sl) return;
+    var mx = Math.max(100, Math.ceil(size * 2));
+    sl.min = '0.5';
+    sl.max = String(mx);
+    sl.step = mx > 200 ? '1' : '0.5';
+    sl.value = String(size);
+  }
+
   /* edit size in mm -> scale = size / base size (per local axis) */
-  function bindPropSize(id, axis) {
-    var el = $(id);
-    var scaleIds = ['pr-sx', 'pr-sy', 'pr-sz'];
-    function applyVal(ob, v) {
+  function bindPropSize(axis) {
+    var numEl = $(SIZE_IDS[axis]);
+    var slEl = $(SIZE_SLIDER_IDS[axis]);
+    function applyVal(ob, v, fromSlider) {
       if (!(v > 0.01)) return false;
       var bs = baseSize(ob);
       ob.scale[axis] = Math.max(1e-4, v / bs[axis]);
-      var sib = $(scaleIds[axis]);
-      if (sib) sib.value = +ob.scale[axis].toFixed(3);
+      var sc = $(SCALE_IDS[axis]);
+      if (sc) sc.value = +ob.scale[axis].toFixed(3);
+      var size = bs[axis] * ob.scale[axis];
+      if (fromSlider) {
+        var nEl = $(SIZE_IDS[axis]);
+        if (nEl) nEl.value = +size.toFixed(2);
+      } else {
+        setSizeSlider(SIZE_SLIDER_IDS[axis], size);
+      }
       return true;
     }
-    on(el, 'focus', function () {
+    function prepSnap() {
       if (getSelectedObjects().length === 1) App._pendingSnap = captureState();
-    });
-    on(el, 'input', function () {
+    }
+    function live(v, fromSlider) {
       var sel = getSelectedObjects();
       if (sel.length !== 1) return;
-      var v = parseFloat(String(el.value).replace(',', '.'));
-      if (!isFinite(v)) return;
-      if (applyVal(sel[0], v)) {
+      if (applyVal(sel[0], v, fromSlider)) {
         updateMatrix(sel[0]);
         requestRender();
       }
-    });
-    on(el, 'change', function () {
+    }
+    function finish(v, fromSlider) {
       var sel = getSelectedObjects();
       if (sel.length !== 1) { App._pendingSnap = null; return; }
-      var v = parseFloat(String(el.value).replace(',', '.'));
-      if (isFinite(v)) applyVal(sel[0], v);
-      if (sel.length === 1) updateMatrix(sel[0]);
+      if (isFinite(v)) applyVal(sel[0], v, fromSlider);
+      updateMatrix(sel[0]);
       pushPendingSnapshot();
       invalidateSlice();
       afterSceneChange(true);
-    });
+    }
+    if (numEl) {
+      on(numEl, 'focus', prepSnap);
+      on(numEl, 'input', function () {
+        var v = parseFloat(String(numEl.value).replace(',', '.'));
+        if (isFinite(v)) live(v, false);
+      });
+      on(numEl, 'change', function () {
+        var v = parseFloat(String(numEl.value).replace(',', '.'));
+        finish(v, false);
+      });
+    }
+    if (slEl) {
+      on(slEl, 'focus', prepSnap);
+      on(slEl, 'pointerdown', prepSnap);
+      on(slEl, 'touchstart', prepSnap);
+      on(slEl, 'input', function () {
+        var v = parseFloat(String(slEl.value).replace(',', '.'));
+        if (isFinite(v)) live(v, true);
+      });
+      on(slEl, 'change', function () {
+        var v = parseFloat(String(slEl.value).replace(',', '.'));
+        finish(v, true);
+      });
+    }
   }
 
   function bindPropNumber(id, apply) {
@@ -917,9 +963,9 @@
     bindPropNumber('pr-sx', function (ob, v) { ob.scale[0] = Math.abs(v) < 1e-4 ? 1e-4 : v; });
     bindPropNumber('pr-sy', function (ob, v) { ob.scale[1] = Math.abs(v) < 1e-4 ? 1e-4 : v; });
     bindPropNumber('pr-sz', function (ob, v) { ob.scale[2] = Math.abs(v) < 1e-4 ? 1e-4 : v; });
-    bindPropSize('pr-w', 0);
-    bindPropSize('pr-d', 1);
-    bindPropSize('pr-h', 2);
+    bindPropSize(0);
+    bindPropSize(1);
+    bindPropSize(2);
     on($('pr-name'), 'focus', function () {
       if (getSelectedObjects().length === 1) App._pendingSnap = captureState();
     });
