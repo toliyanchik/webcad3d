@@ -358,17 +358,20 @@
   };
 
   /* ---------- draw helpers ---------- */
-  Renderer.prototype._drawLines = function (buf, count, vp, color, colorBuf) {
+  /* colorBuf === buf for interleaved [pos3, col3] vertex data (stride 24, color offset 12). */
+  Renderer.prototype._drawLines = function (buf, count, vp, color, colorBuf, stride, colorOffset) {
     var gl = this.gl, l = this.lLoc;
+    stride = stride || 0;
+    colorOffset = colorOffset || 0;
     gl.useProgram(this.lineProg);
     gl.uniformMatrix4fv(l.uVP, false, new Float32Array(vp));
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.enableVertexAttribArray(l.aPos);
-    gl.vertexAttribPointer(l.aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribPointer(l.aPos, 3, gl.FLOAT, false, stride, 0);
     if (colorBuf) {
       gl.bindBuffer(gl.ARRAY_BUFFER, colorBuf);
       gl.enableVertexAttribArray(l.aColor);
-      gl.vertexAttribPointer(l.aColor, 3, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribPointer(l.aColor, 3, gl.FLOAT, false, stride, colorOffset);
       gl.drawArrays(gl.LINES, 0, count);
       gl.disableVertexAttribArray(l.aColor);
     } else {
@@ -393,11 +396,11 @@
     var cv = this.computeView();
     var vpF = new Float32Array(cv.vp);
 
-    /* grid & axes */
+    /* grid & axes: interleaved [x,y,z,r,g,b] vertex data */
     if (this.showGrid) {
-      this._drawLines(this.gridBuf, this.gridCount, cv.vp, [0.25, 0.25, 0.25], null);
+      this._drawLines(this.gridBuf, this.gridCount, cv.vp, null, this.gridBuf, 24, 12);
     }
-    this._drawLines(this.axisBuf, this.axisCount, cv.vp, [1, 1, 1], null);
+    this._drawLines(this.axisBuf, this.axisCount, cv.vp, null, this.axisBuf, 24, 12);
 
     var preview = state.preview;
     if (preview) {

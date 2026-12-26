@@ -12,7 +12,7 @@ var root = path.resolve(__dirname, '..');
 var webDir = path.join(root, 'web');
 
 function fakeGL() {
-  var calls = { drawArrays: 0, bufferData: 0 };
+  var calls = { drawArrays: 0, bufferData: 0, ptrs: [], buffers: [] };
   var gl = {
     VERTEX_SHADER: 35633, FRAGMENT_SHADER: 35632, COMPILE_STATUS: 35713, LINK_STATUS: 35714,
     ARRAY_BUFFER: 34962, STATIC_DRAW: 35044, DYNAMIC_DRAW: 35048,
@@ -26,10 +26,10 @@ function fakeGL() {
     getProgramParameter: function () { return true; }, getProgramInfoLog: function () { return ''; },
     getAttribLocation: function (p, name) { return name === 'aPos' ? 0 : 1; },
     getUniformLocation: function () { return {}; },
-    createBuffer: function () { return {}; }, bindBuffer: function () { }, bufferData: function () { calls.bufferData++; },
+    createBuffer: function () { return {}; }, bindBuffer: function () { }, bufferData: function (t, d) { calls.bufferData++; calls.buffers.push(d); },
     deleteBuffer: function () { },
     enableVertexAttribArray: function () { }, disableVertexAttribArray: function () { },
-    vertexAttribPointer: function () { }, vertexAttrib3f: function () { },
+    vertexAttribPointer: function (loc, size, type, norm, stride, offset) { calls.ptrs.push({ size: size, stride: stride, offset: offset }); }, vertexAttrib3f: function () { },
     useProgram: function () { }, uniformMatrix4fv: function () { }, uniformMatrix3fv: function () { },
     uniform3f: function () { }, uniform1f: function () { },
     drawArrays: function () { calls.drawArrays++; }, viewport: function () { }, clearColor: function () { },
@@ -109,6 +109,18 @@ async function run() {
   await sleep(30);
   assert(win.fakeGL._calls.drawArrays > 0, 'renderer issued draw calls');
   console.log('  WebGL draw calls via stub: ' + win.fakeGL._calls.drawArrays + ' — OK');
+  /* regression: grid/axes must be drawn with the interleaved stride/offset, not as raw colors */
+  var ptrs = win.fakeGL._calls.ptrs;
+  var interleaved = ptrs.filter(function (p) { return p.size === 3 && p.stride === 24 && p.offset === 12; });
+  assert(interleaved.length > 0, 'interleaved vertexAttribPointer stride=24 offset=12 used for grid/axes');
+  var bufs = win.fakeGL._calls.buffers;
+  var gridFound = false;
+  for (var bi = 0; bi < bufs.length; bi++) {
+    var b = bufs[bi];
+    if (b && b.length === 600 && b[0] === -110 && b[1] === -110 && b[2] === 0 && b[6] === 110 && b[7] === -110 && b[8] === 0) gridFound = true;
+  }
+  assert(gridFound, 'grid buffer holds grid vertex positions (first line y=-110 from x=-110 to x=110)');
+  console.log('  grid uses interleaved stride 24 / color offset 12 — OK');
 
   // add primitive via UI button
   var boxBtn = doc.querySelector('[data-prim="box"]');
