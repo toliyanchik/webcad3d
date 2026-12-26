@@ -40,12 +40,22 @@
       preserveDrawingBuffer: false
     });
     this.renderer.setPixelRatio(Math.min(global.devicePixelRatio || 1, 2));
+    this.renderer.localClippingEnabled = true;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x13171d);
 
-    this.camera = new THREE.PerspectiveCamera(40, 1, 0.3, 10000);
+    this.fov = 40;
+    this.camera = new THREE.PerspectiveCamera(this.fov, 1, 0.3, 10000);
     this.camera.up.set(0, 0, 1);
+    this.perspCam = this.camera;
+    this.orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000);
+    this.orthoCam.up.set(0, 0, 1);
+    this.isOrtho = false;
+
+    this._clipPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
+    this._clipPlanes = [];
+    this._measure = null;
 
     /* lighting tuned to approximate the old custom shader */
     this.scene.add(new THREE.HemisphereLight(0xbfd0e8, 0x35404f, 0.55));
@@ -69,10 +79,12 @@
     this._axesGroup = new THREE.Group();
     this._meshGroup = new THREE.Group();
     this._edgeGroup = new THREE.Group();
+    this._measureGroup = new THREE.Group();
     this.scene.add(this._gridGroup);
     this.scene.add(this._axesGroup);
     this.scene.add(this._meshGroup);
     this.scene.add(this._edgeGroup);
+    this.scene.add(this._measureGroup);
 
     this._meshById = {};
     this._edgeById = {};
@@ -167,18 +179,35 @@
   Renderer.prototype._updateCamera = function () {
     var cam = this.cam;
     var cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
-    this.camera.position.set(
+    var camera = this.camera;
+    var aspect = Math.max(1, this.cssWidth) / Math.max(1, this.cssHeight || 1);
+    camera.position.set(
       cam.target.x + cam.dist * cp * Math.cos(cam.yaw),
       cam.target.y + cam.dist * cp * Math.sin(cam.yaw),
       cam.target.z + cam.dist * sp
     );
-    this.camera.up.set(0, 0, 1);
-    this.camera.lookAt(cam.target);
-    this.camera.near = Math.max(0.3, cam.dist / 200);
-    this.camera.far = cam.dist * 30 + 2000;
-    this.camera.aspect = Math.max(1, this.cssWidth) / Math.max(1, this.cssHeight || 1);
-    this.camera.updateProjectionMatrix();
-    this.camera.updateMatrixWorld();
+    camera.up.set(0, 0, 1);
+    camera.lookAt(cam.target);
+    camera.near = Math.max(0.3, cam.dist / 200);
+    camera.far = cam.dist * 30 + 2000;
+    if (this.isOrtho) {
+      var halfH = cam.dist * Math.tan(this.fov * Math.PI / 360);
+      camera.left = -halfH * aspect;
+      camera.right = halfH * aspect;
+      camera.top = halfH;
+      camera.bottom = -halfH;
+    } else {
+      camera.aspect = aspect;
+    }
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+  };
+
+  /* Perspective vs orthographic projection (ortho is useful for CAD drawings) */
+  Renderer.prototype.setOrtho = function (on) {
+    this.isOrtho = !!on;
+    this.camera = this.isOrtho ? this.orthoCam : this.perspCam;
+    this._updateCamera();
   };
 
   Renderer.prototype.orbit = function (dx, dy) {
@@ -196,7 +225,7 @@
     var fwd = this._tmpA.subVectors(cam.target, this.camera.position).normalize();
     var right = this._tmpB.crossVectors(fwd, UP).normalize();
     var up = this._tmpC.crossVectors(right, fwd);
-    var k = 2 * cam.dist * Math.tan(this.camera.fov * Math.PI / 360) / Math.max(1, this.cssHeight || this.height);
+    var k = 2 * cam.dist * Math.tan(this.fov * Math.PI / 360) / Math.max(1, this.cssHeight || this.height);
     cam.target.x += -right.x * dx * k + up.x * dy * k;
     cam.target.y += -right.y * dx * k + up.y * dy * k;
     cam.target.z += -right.z * dx * k + up.z * dy * k;
@@ -217,7 +246,7 @@
     var radius = Math.sqrt(dx * dx + dy * dy + dz * dz) / 2;
     if (radius < 5) radius = 5;
     cam.target.set(cx, cy, cz);
-    cam.dist = radius / Math.tan(this.camera.fov * Math.PI / 360) * 1.25;
+    cam.dist = radius / Math.tan(this.fov * Math.PI / 360) * 1.25;
     if (cam.dist < 25) cam.dist = 25;
   };
 
@@ -236,6 +265,14 @@
     this._updateCamera();
     var nx = (sx / (this.cssWidth || this.width)) * 2 - 1;
     var ny = 1 - (sy / (this.cssHeight || this.height)) * 2;
+    if (this.isOrtho) {
+      this._tmpV3.set(nx, ny, -1).unproject(this.camera);
+      this._tmpA.set(nx, ny, 0).unproject(this.camera).sub(this._tmpV3).normalize();
+      return {
+        origin: [this._tmpV3.x, this._tmpV3.y, this._tmpV3.z],
+        dir: [this._tmpA.x, this._tmpA.y, this._tmpA.z]
+      };
+    }
     this._tmpV3.set(nx, ny, 0.5).unproject(this.camera);
     this._tmpV3.sub(this.camera.position).normalize();
     return {
@@ -262,6 +299,89 @@
     if (!list.length) return -1;
     var hits = this._raycaster.intersectObjects(list, false);
     return hits.length ? hits[0].object.userData.obId : -1;
+  };
+
+  /* world-space [x,y,z] of the nearest surface point under the cursor, or null */
+  Renderer.prototype.pickPoint = function (sx, sy, objects) {
+    this.resize();
+    this._updateCamera();
+    this.scene.updateMatrixWorld(true);
+    var nx = (sx / (this.cssWidth || 1)) * 2 - 1;
+    var ny = 1 - (sy / (this.cssHeight || 1)) * 2;
+    this._raycaster.setFromCamera(this._tmpV2.set(nx, ny), this.camera);
+    var list = [], i, ob, m;
+    for (i = 0; i < objects.length; i++) {
+      ob = objects[i];
+      if (!ob.visible) continue;
+      m = this._meshById[ob.id];
+      if (m) list.push(m);
+    }
+    if (!list.length) return null;
+    var hits = this._raycaster.intersectObjects(list, false);
+    if (!hits.length) return null;
+    var p = hits[0].point;
+    return [p.x, p.y, p.z];
+  };
+
+  /* Section / clipping plane. axis 0=X,1=Y,2=Z; shows geometry on the negative side */
+  Renderer.prototype.setSection = function (enabled, axis, value) {
+    axis = axis | 0;
+    if (axis === 0) this._clipPlane.normal.set(-1, 0, 0);
+    else if (axis === 1) this._clipPlane.normal.set(0, -1, 0);
+    else this._clipPlane.normal.set(0, 0, -1);
+    this._clipPlane.constant = value;
+    var wantLen = enabled ? 1 : 0;
+    if (this._clipPlanes.length !== wantLen) {
+      this._clipPlanes = enabled ? [this._clipPlane] : [];
+      var id, mats = [];
+      for (id in this._meshById) {
+        if (Object.prototype.hasOwnProperty.call(this._meshById, id)) mats.push(this._meshById[id].material);
+      }
+      for (id in this._edgeById) {
+        if (Object.prototype.hasOwnProperty.call(this._edgeById, id)) mats.push(this._edgeById[id].material);
+      }
+      for (var i = 0; i < mats.length; i++) {
+        mats[i].clippingPlanes = this._clipPlanes;
+        mats[i].needsUpdate = true;
+      }
+    }
+  };
+
+  /* Distance measurement overlay: points = [[x,y,z], ...] (0..2) or null */
+  Renderer.prototype.setMeasure = function (points) {
+    if (this._measure) {
+      var old = this._measure;
+      this._measureGroup.remove(old);
+      old.traverse(function (ch) {
+        if (ch.geometry) ch.geometry.dispose();
+        if (ch.material) ch.material.dispose();
+      });
+      this._measure = null;
+    }
+    if (!points || !points.length) return;
+    var group = new THREE.Group();
+    var i;
+    if (points.length >= 2) {
+      var lp = [
+        points[0][0], points[0][1], points[0][2],
+        points[1][0], points[1][1], points[1][2]
+      ];
+      var lg = new THREE.BufferGeometry();
+      lg.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
+      group.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({
+        color: 0xffd166, depthTest: false, transparent: true, opacity: 0.95
+      })));
+    }
+    var pp = [];
+    for (i = 0; i < points.length; i++) pp.push(points[i][0], points[i][1], points[i][2]);
+    var pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.Float32BufferAttribute(pp, 3));
+    group.add(new THREE.Points(pg, new THREE.PointsMaterial({
+      color: 0xffd166, size: 8, sizeAttenuation: false, depthTest: false
+    })));
+    group.renderOrder = 999;
+    this._measure = group;
+    this._measureGroup.add(group);
   };
 
   /* ---------- scene sync (app objects -> three.js meshes) ---------- */
@@ -296,7 +416,8 @@
         geo.setAttribute('normal', new THREE.BufferAttribute(ob.mesh.norm, 3));
         mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({
           color: 0xffffff,
-          polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1
+          polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+          clippingPlanes: this._clipPlanes
         }));
         mesh.matrixAutoUpdate = false;
         mesh.userData.meshRef = ob.mesh;
@@ -327,7 +448,7 @@
         if (!el && edges.length > 0) {
           var eg = new THREE.BufferGeometry();
           eg.setAttribute('position', new THREE.BufferAttribute(edges, 3));
-          el = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: 0x0a0d12 }));
+          el = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: 0x0a0d12, clippingPlanes: this._clipPlanes }));
           el.matrixAutoUpdate = false;
           el.userData.meshRef = ob.mesh;
           this._edgeGroup.add(el);
@@ -415,6 +536,7 @@
       this._meshGroup.visible = true;
       this._edgeGroup.visible = this.showEdges;
     }
+    this._measureGroup.visible = !state.preview;
 
     this._updateCamera();
     this.renderer.render(this.scene, this.camera);

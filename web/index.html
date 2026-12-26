@@ -10,6 +10,7 @@
 <body>
 <div id="app">
   <canvas id="viewport" aria-label="3D вид"></canvas>
+  <div id="measure-info" class="measure-info hidden"></div>
 
   <header id="topbar">
     <button id="btn-toggle-left" class="tb icon" title="Модель">☰</button>
@@ -99,6 +100,31 @@
       <p class="hint">На телефоне включите «Выбор нескольких» и отмечайте объекты в списке или на сцене — порядок отметки задаёт A, B, C…</p>
     </section>
 
+    <section class="sect sect-ops">
+      <h3>Массив и отражение</h3>
+      <div class="row">
+        <label for="arr-n">Количество</label>
+        <input id="arr-n" type="number" inputmode="numeric" step="1" min="2" max="50" value="3">
+      </div>
+      <div class="prop-group-title">Шаг линейного массива, мм</div>
+      <div class="vec3">
+        <label>X<input id="arr-dx" type="number" inputmode="decimal" step="1" value="25"></label>
+        <label>Y<input id="arr-dy" type="number" inputmode="decimal" step="1" value="0"></label>
+        <label>Z<input id="arr-dz" type="number" inputmode="decimal" step="1" value="0"></label>
+      </div>
+      <div class="btn-grid two">
+        <button id="btn-arr-linear" class="btn small" title="Копии объекта с заданным шагом по X/Y/Z">Линейный массив</button>
+        <button id="btn-arr-radial" class="btn small" title="Копии по окружности вокруг оси Z">Круговой массив</button>
+      </div>
+      <div class="prop-group-title">Отразить выбранное (через центр)</div>
+      <div class="btn-grid three">
+        <button class="btn small" data-mirror="0" title="Отразить по оси X">По X</button>
+        <button class="btn small" data-mirror="1" title="Отразить по оси Y">По Y</button>
+        <button class="btn small" data-mirror="2" title="Отразить по оси Z">По Z</button>
+      </div>
+      <p class="hint">Массив и отражение применяются к выбранным объектам; отменяются кнопкой ↶.</p>
+    </section>
+
     <section class="sect sect-objects">
       <h3>Объекты</h3>
       <div id="object-list"></div>
@@ -136,6 +162,7 @@
           <label class="size-slider"><span>Y</span><input id="pr-d-r" type="range" min="0.5" max="100" step="0.5" value="20"></label>
           <label class="size-slider"><span>Z</span><input id="pr-h-r" type="range" min="0.5" max="100" step="0.5" value="20"></label>
         </div>
+        <div id="props-info" class="props-info"></div>
         <div class="prop-group-title">Поворот, °</div>
         <div class="vec3">
           <label>X<input id="pr-rx" type="number" inputmode="decimal" step="5"></label>
@@ -156,6 +183,24 @@
         </div>
         <p class="hint">Позиция X/Y — центр объекта на столе, Z — низ. Размер — в мм по осям объекта. Для перемещения мышью включите «Двигать» внизу.</p>
       </div>
+    </section>
+
+    <section class="sect sect-view">
+      <h3>Вид и сечение</h3>
+      <label class="check-line"><input id="chk-section" type="checkbox"> <span>Сечение плоскостью</span></label>
+      <div class="row">
+        <label for="sec-axis">Ось сечения</label>
+        <select id="sec-axis">
+          <option value="0">X</option>
+          <option value="1">Y</option>
+          <option value="2">Z</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="sec-pos" id="sec-label">Сечение</label>
+        <input id="sec-pos" type="range" min="-220" max="220" step="1" value="0">
+      </div>
+      <p class="hint">Отсекает часть модели плоскостью, чтобы увидеть внутреннее устройство (стенки, каналы).</p>
     </section>
 
     <section class="sect sect-file">
@@ -250,6 +295,9 @@
     <button class="btn small" data-view="front">Спереди</button>
     <button class="btn small" data-view="right">Справа</button>
     <button class="btn small" id="btn-move" title="Перетаскивание объектов по столу">✥ Двигать</button>
+    <button class="btn small active" id="btn-snap" title="Привязка перемещения к 1 мм">Шаг 1 мм</button>
+    <button class="btn small" id="btn-measure" title="Измерить расстояние между двумя точками">Измерить</button>
+    <button class="btn small" id="btn-ortho" title="Ортографическая / перспективная проекция">Орто</button>
     <button class="btn small" id="btn-fit">Вписать</button>
     <button class="btn small active" id="btn-grid">Сетка</button>
     <button class="btn small active" id="btn-edges">Рёбра</button>
@@ -265,8 +313,9 @@
       <h2>WebCAD 3D — справка</h2>
       <p><b>Вращение:</b> левая кнопка мыши / один палец. <b>Панорама:</b> правая кнопка или Shift + левая / два пальца. <b>Масштаб:</b> колесо / щипок двумя пальцами.</p>
       <p><b>С нуля:</b> «＋ Новый пустой проект» очищает сцену (отменяется кнопкой ↶). Добавляйте тела: Бокс, Цилиндр, Конус, Сфера, Тор, эскизы (прямоугольник, круг, многоугольник, звезда) с выдавливанием, тела вращения. Затем меняйте размер/позицию, дублируйте и объединяйте булевыми операциями — так можно собрать тест-модель для 3D-принтера.</p>
+      <p><b>Профессиональные инструменты:</b> линейный и круговой массив копий, зеркальное отражение по X/Y/Z, сечение плоскостью (вид и сечение), ортографическая проекция (кнопка «Орто»), измерение расстояния между двумя точками на поверхности модели («Измерить»), привязка перемещения к 1 мм («Шаг 1 мм»). В «Свойствах» показываются габариты, объём, площадь поверхности, масса PLA и число треугольников.</p>
       <p><b>Выбор и копирование:</b> клик по объекту или строке списка «Объекты». Кнопка «⧉» в строке объекта (или «Дублировать» в «Свойствах») создаёт копию со сдвигом. Ctrl/Shift + клик добавляет к выбору; на телефоне включите «☑ Выбор нескольких объектов» и отмечайте строки (порядок = A, B, C).</p>
-      <p><b>Перемещение:</b> выберите объект → панель «Свойства» → «Позиция, мм»: поля X/Y/Z или ползунки под ними (X/Y — центр на столе ±220 мм, Z — низ объекта). Или включите кнопку «✥ Двигать» внизу и тяните объект по столу мышью/пальцем.</p>
+      <p><b>Перемещение:</b> выберите объект → панель «Свойства» → «Позиция, мм»: поля X/Y/Z или ползунки под ними (X/Y — центр на столе ±220 мм, Z — низ объекта). Или включите кнопку «✥ Двигать» внизу и тяните объект по столу мышью/пальцем (клавиша G; привязка 1 мм — кнопка «Шаг 1 мм»).</p>
       <p><b>Размер:</b> выберите объект → «Свойства» → «Размер, мм»: поля X/Y/Z или ползунки под ними (мм). Также есть «Масштаб». Поворот — «Поворот, °». «Применить» запекает поворот/масштаб в геометрию.</p>
       <p><b>Отмена/возврат:</b> кнопки ↶ и ↷ вверху экрана (до 60 действий), либо Ctrl+Z / Ctrl+Y. Также работают для перемещения, размеров, копирования, булевых операций и очистки.</p>
       <p><b>Скачать 3D-модель:</b> кнопка «STL» в верхней панели или «Файл» → «Экспорт STL» / «Экспорт OBJ» (экспортируются все видимые объекты в STL/OBJ, не G-code).</p>

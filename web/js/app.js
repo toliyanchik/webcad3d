@@ -49,6 +49,11 @@
     fileMode: null,
     moveMode: false,
     multiSelect: false,
+    snapMove: true,
+    ortho: false,
+    measureMode: false,
+    measurePts: [],
+    sectionOn: false,
     _renderQueued: false,
     _pendingSnap: null,
     _toastTimer: null
@@ -701,6 +706,68 @@
     toast('Копия: ' + copy.name);
   }
 
+  /* linear / radial (around Z through bed center) array of copies */
+  function doArray(kind) {
+    var sel = getSelectedObjects();
+    if (!sel.length) { toast('Ничего не выбрано'); return; }
+    var n = Math.round(clamp(readNum('arr-n', 3), 2, 50));
+    var dx = readNum('arr-dx', 25), dy = readNum('arr-dy', 0), dz = readNum('arr-dz', 0);
+    snapshot();
+    var newIds = [], i, k;
+    for (i = 0; i < sel.length; i++) {
+      var src = sel[i];
+      for (k = 1; k < n; k++) {
+        var pos, rot = src.rot.slice();
+        if (kind === 'radial') {
+          var ang = 360 * k / n;
+          var rad = ang * Math.PI / 180;
+          var ca = Math.cos(rad), sa = Math.sin(rad);
+          pos = [
+            src.pos[0] * ca - src.pos[1] * sa,
+            src.pos[0] * sa + src.pos[1] * ca,
+            src.pos[2]
+          ];
+          rot[2] = src.rot[2] + ang;
+        } else {
+          pos = [src.pos[0] + dx * k, src.pos[1] + dy * k, src.pos[2] + dz * k];
+        }
+        var copy = addObject(src.name, src.mesh, {
+          pos: pos, rot: rot, scale: src.scale, color: src.color, visible: true
+        });
+        newIds.push(copy.id);
+      }
+    }
+    App.selected = newIds;
+    App.syncSelection();
+    commit();
+    if (isMobile()) closeDrawers();
+    toast((kind === 'radial' ? 'Круговой массив' : 'Линейный массив') + ': добавлено копий ' + newIds.length);
+  }
+
+  /* mirror the selected meshes in place about their own center along axis 0/1/2 */
+  function mirrorSelected(axis) {
+    var sel = getSelectedObjects();
+    if (!sel.length) { toast('Ничего не выбрано'); return; }
+    snapshot();
+    var i, k;
+    for (i = 0; i < sel.length; i++) {
+      var ob = sel[i];
+      var b = ob.mesh.bbox;
+      var c = (b[axis] + b[axis + 3]) / 2;
+      var p = ob.mesh.pos.slice(), n = ob.mesh.norm.slice();
+      for (k = axis; k < p.length; k += 3) {
+        p[k] = 2 * c - p[k];
+        n[k] = -n[k];
+      }
+      var nm = CAD.mesh.makeMesh(p, n);
+      CAD.mesh.flipWinding(nm);
+      ob.mesh = nm;
+      updateMatrix(ob);
+    }
+    commit();
+    toast('Отражено по оси ' + 'XYZ'.charAt(axis));
+  }
+
   function newProject() {
     if (!App.objects.length) { toast('Сцена уже пуста'); return; }
     if (global.confirm && !global.confirm('Начать с пустой сцены? Текущую сцену можно вернуть кнопкой ↶.')) return;
@@ -870,6 +937,24 @@
       if (nEl) nEl.value = +sz.toFixed(2);
       setSizeSlider(SIZE_SLIDER_IDS[ai], sz);
     }
+    updatePropsInfo(ob, bs);
+  }
+
+  /* dimensions / volume / mass / area / triangles shown in Properties */
+  function updatePropsInfo(ob, bs) {
+    var el = $('props-info');
+    if (!el) return;
+    var s0 = Math.abs(ob.scale[0]), s1 = Math.abs(ob.scale[1]), s2 = Math.abs(ob.scale[2]);
+    var w = bs[0] * s0, d = bs[1] * s1, h = bs[2] * s2;
+    var vol = 0, area = 0;
+    try {
+      vol = Math.abs(CAD.mesh.volume(ob.mesh)) * s0 * s1 * s2;
+      area = CAD.mesh.surfaceArea(ob.mesh, s0, s1, s2);
+    } catch (e) { /* ignore */ }
+    var mass = vol * 0.00124; /* PLA 1.24 g/cm3, volume in mm3 -> cm3 = /1000 */
+    el.innerHTML = 'Габариты: <b>' + w.toFixed(1) + ' × ' + d.toFixed(1) + ' × ' + h.toFixed(1) + '</b> мм<br>' +
+      'Объём: <b>' + (vol / 1000).toFixed(2) + '</b> см³ · масса PLA: <b>' + mass.toFixed(1) + '</b> г<br>' +
+      'Площадь: <b>' + (area / 100).toFixed(1) + '</b> см² · треугольников: <b>' + Math.round(ob.mesh.count / 3) + '</b>';
   }
 
   var POS_IDS = ['pr-x', 'pr-y', 'pr-z'];
@@ -1033,6 +1118,66 @@
     });
   }
 
+  /* ================= section / measure ================= */
+
+  function applySection() {
+    var chk = $('chk-section');
+    var on = !!(chk && chk.checked);
+    var axis = parseInt($('sec-axis') ? $('sec-axis').value : '0', 10) || 0;
+    var val = readNum('sec-pos', 0);
+    App.sectionOn = on;
+    if (App.renderer) App.renderer.setSection(on, axis, val);
+    requestRender();
+  }
+
+  function showMeasureResult() {
+    var el = $('measure-info');
+    if (!el) return;
+    if (App.measurePts.length < 2) {
+      el.textContent = 'Измерение: кликните первую точку на поверхности модели';
+      return;
+    }
+    var a = App.measurePts[0], b = App.measurePts[1];
+    var d = V3.dist(a, b);
+    el.textContent = 'Расстояние: ' + d.toFixed(2) + ' мм  (ΔX ' + Math.abs(b[0] - a[0]).toFixed(2) +
+      ' · ΔY ' + Math.abs(b[1] - a[1]).toFixed(2) + ' · ΔZ ' + Math.abs(b[2] - a[2]).toFixed(2) + ')';
+  }
+
+  function setMeasureMode(v) {
+    App.measureMode = !!v;
+    App.measurePts = [];
+    var btn = $('btn-measure');
+    if (btn) btn.className = 'btn small' + (App.measureMode ? ' active' : '');
+    var el = $('measure-info');
+    if (App.renderer) App.renderer.setMeasure(null);
+    if (App.measureMode) {
+      if (el) { el.className = 'measure-info'; showMeasureResult(); }
+      toast('Измерение: кликните две точки на поверхности модели');
+    } else if (el) {
+      el.className = 'measure-info hidden';
+    }
+    requestRender();
+  }
+
+  function measureAt(sx, sy) {
+    var pt = null;
+    if (App.renderer && App.renderer.pickPoint) pt = App.renderer.pickPoint(sx, sy, App.objects);
+    if (!pt) {
+      /* fall back to the bed plane Z=0 */
+      var r = App.renderer.ray(sx, sy);
+      if (r && r.origin && r.dir && Math.abs(r.dir[2]) > 1e-6) {
+        var t = (0 - r.origin[2]) / r.dir[2];
+        pt = [r.origin[0] + r.dir[0] * t, r.origin[1] + r.dir[1] * t, 0];
+      }
+    }
+    if (!pt) return;
+    if (App.measurePts.length >= 2) App.measurePts = [];
+    App.measurePts.push(pt);
+    App.renderer.setMeasure(App.measurePts);
+    showMeasureResult();
+    requestRender();
+  }
+
   /* ================= UI bindings ================= */
 
   function isMobile() { return (global.innerWidth || 9999) <= 900; }
@@ -1168,6 +1313,33 @@
         requestRender();
       });
     }
+    on($('btn-snap'), 'click', function () {
+      App.snapMove = !App.snapMove;
+      this.className = 'btn small' + (App.snapMove ? ' active' : '');
+      toast(App.snapMove ? 'Перемещение с шагом 1 мм' : 'Свободное перемещение');
+      requestRender();
+    });
+    on($('btn-ortho'), 'click', function () {
+      App.ortho = !App.ortho;
+      App.renderer.setOrtho(App.ortho);
+      this.className = 'btn small' + (App.ortho ? ' active' : '');
+      toast(App.ortho ? 'Ортографическая проекция' : 'Перспективная проекция');
+      requestRender();
+    });
+    on($('btn-measure'), 'click', function () { setMeasureMode(!App.measureMode); });
+    on($('chk-section'), 'change', applySection);
+    on($('sec-axis'), 'change', applySection);
+    on($('sec-pos'), 'input', applySection);
+    on($('sec-pos'), 'change', applySection);
+
+    /* array & mirror */
+    on($('btn-arr-linear'), 'click', function () { doArray('linear'); });
+    on($('btn-arr-radial'), 'click', function () { doArray('radial'); });
+    els = document.querySelectorAll('[data-mirror]');
+    for (i = 0; i < els.length; i++) {
+      on(els[i], 'click', function () { mirrorSelected(parseInt(this.getAttribute('data-mirror'), 10) || 0); });
+    }
+
     on($('btn-move'), 'click', function () {
       App.moveMode = !App.moveMode;
       this.className = 'btn small' + (App.moveMode ? ' active' : '');
@@ -1386,6 +1558,7 @@
     function handlePick(clientX, clientY, additive) {
       var rect = canvas.getBoundingClientRect();
       var sx = clientX - rect.left, sy = clientY - rect.top;
+      if (App.measureMode) { measureAt(sx, sy); return; }
       var id = App.renderer.pick(sx, sy, App.objects);
       if (id < 0 || id === undefined) {
         if (!additive && !App.multiSelect) App.selectOnly(null);
@@ -1425,18 +1598,18 @@
       var w = rayToPlane(p.x, p.y, ob.pos[2]);
       if (!w) return null;
       App._pendingSnap = captureState();
-      return { ob: ob, planeZ: ob.pos[2], last: w, moved: false };
+      return { ob: ob, planeZ: ob.pos[2], startW: w, startPos: [ob.pos[0], ob.pos[1]], moved: false };
     }
     function updateDrag(drag, clientX, clientY) {
       var p = canvasPt(clientX, clientY);
       var w = rayToPlane(p.x, p.y, drag.planeZ);
       if (!w) return;
-      var dx = w[0] - drag.last[0], dy = w[1] - drag.last[1];
-      drag.last = w;
+      var dx = w[0] - drag.startW[0], dy = w[1] - drag.startW[1];
+      if (App.snapMove) { dx = Math.round(dx); dy = Math.round(dy); }
       if (Math.abs(dx) + Math.abs(dy) < 1e-6) return;
       drag.moved = true;
-      drag.ob.pos[0] += dx;
-      drag.ob.pos[1] += dy;
+      drag.ob.pos[0] = drag.startPos[0] + dx;
+      drag.ob.pos[1] = drag.startPos[1] + dy;
       updateMatrix(drag.ob);
       var ix = $('pr-x'), iy = $('pr-y');
       if (ix) ix.value = +drag.ob.pos[0].toFixed(3);
@@ -1613,9 +1786,16 @@
     } else if ((e.ctrlKey || e.metaKey) && (key === 'd' || key === 'D' || code === 68)) {
       duplicateSelected();
       e.preventDefault();
+    } else if (key === 'g' || key === 'G' || code === 71) {
+      $('btn-move').click();
+      e.preventDefault();
+    } else if (key === 'm' || key === 'M' || code === 77) {
+      setMeasureMode(!App.measureMode);
+      e.preventDefault();
     } else if (key === 'Escape' || code === 27) {
       $('help-modal').className = 'modal hidden';
       closeDrawers();
+      if (App.measureMode) { setMeasureMode(false); return; }
       App.selectOnly(null);
     }
   }
@@ -1623,6 +1803,10 @@
   App.handleBack = function () {
     if ($('help-modal').className.indexOf('hidden') < 0) {
       $('help-modal').className = 'modal hidden';
+      return true;
+    }
+    if (App.measureMode) {
+      setMeasureMode(false);
       return true;
     }
     if (document.body.classList.contains('left-open') || document.body.classList.contains('right-open')) {

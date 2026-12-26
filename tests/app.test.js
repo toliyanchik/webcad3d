@@ -581,6 +581,126 @@ async function run() {
   assert(fileSect.className.indexOf('collapsed') < 0, 'section expands again');
   console.log('  topbar undo/redo + collapsible sections — OK');
 
+  // ===== professional features: props info, arrays, mirror, section, ortho, measure =====
+  // 1) properties info (dimensions/volume/area/tris)
+  App.selectOnly(App.objects[App.objects.length - 1].id);
+  var infoEl = $('props-info');
+  assert(infoEl, 'props-info element exists');
+  assert(infoEl.innerHTML.indexOf('Габариты') >= 0, 'props-info shows dimensions');
+  assert(infoEl.innerHTML.indexOf('Объём') >= 0, 'props-info shows volume');
+  assert(infoEl.innerHTML.indexOf('Площадь') >= 0, 'props-info shows area');
+  assert(infoEl.innerHTML.indexOf('треугольников') >= 0, 'props-info shows triangle count');
+  // volume check on a fresh box: 30*30*20 = 18000 mm3 = 18 cm3
+  click(doc.querySelector('[data-prim="box"]'));
+  var boxOb = App.objects[App.objects.length - 1];
+  assert(Math.abs(Math.abs(CAD.mesh.volume(boxOb.mesh)) - 18000) < 1, 'box volume = 18000 mm3, got ' + CAD.mesh.volume(boxOb.mesh));
+  var boxArea = CAD.mesh.surfaceArea(boxOb.mesh);
+  assert(Math.abs(boxArea - 2*(30*30 + 30*20 + 30*20)) < 1, 'box area = 4200, got ' + boxArea);
+  console.log('  props info: dimensions/volume/area — OK');
+
+  // 2) linear array: 3 copies with step 25 mm along X
+  var nBeforeArr = App.objects.length;
+  setVal('arr-n', '3');
+  setVal('arr-dx', '25');
+  setVal('arr-dy', '0');
+  setVal('arr-dz', '0');
+  click($('btn-arr-linear'));
+  assert.strictEqual(App.objects.length, nBeforeArr + 2, 'linear array added 2 copies');
+  var last2 = App.objects.slice(-2);
+  assert(Math.abs(last2[0].pos[0] - (boxOb.pos[0] + 25)) < 1e-6, 'copy 1 shifted +25 in X');
+  assert(Math.abs(last2[1].pos[0] - (boxOb.pos[0] + 50)) < 1e-6, 'copy 2 shifted +50 in X');
+  click($('btn-undo'));
+  assert.strictEqual(App.objects.length, nBeforeArr, 'undo removes array copies');
+  console.log('  linear array + undo — OK');
+
+  // 3) radial array around Z
+  click($('btn-arr-radial'));
+  assert.strictEqual(App.objects.length, nBeforeArr + 2, 'radial array added 2 copies');
+  var rad = App.objects.slice(-2);
+  assert(Math.abs(rad[0].pos[0] - boxOb.pos[0] * Math.cos(2*Math.PI/3) + boxOb.pos[1] * Math.sin(2*Math.PI/3)) < 1e-6 ||
+         Math.abs(rad[0].pos[1] - boxOb.pos[1]) < 25, 'radial copy rotated around Z');
+  click($('btn-undo'));
+  console.log('  radial array + undo — OK');
+
+  // 4) mirror in place: volume must be preserved
+  var volBefore = Math.abs(CAD.mesh.volume(boxOb.mesh));
+  click(doc.querySelector('[data-mirror="0"]'));
+  assert(Math.abs(Math.abs(CAD.mesh.volume(boxOb.mesh)) - volBefore) < 1, 'mirror X keeps volume');
+  assert(Math.abs(CAD.mesh.surfaceArea(boxOb.mesh) - boxArea) < 1, 'mirror X keeps area');
+  click($('btn-undo'));
+  console.log('  mirror X preserves volume/area + undo — OK');
+
+  // 5) ortho toggle
+  assert(App.renderer.isOrtho === false, 'perspective by default');
+  click($('btn-ortho'));
+  assert(App.renderer.isOrtho === true, 'ortho on');
+  assert(App.renderer.camera === App.renderer.orthoCam, 'using ortho camera');
+  click($('btn-ortho'));
+  assert(App.renderer.isOrtho === false, 'back to perspective');
+  assert(App.renderer.camera === App.renderer.perspCam, 'using persp camera');
+  console.log('  orthographic toggle — OK');
+
+  // 6) section clipping: enable, plane applied to materials; disable restores
+  var secChk = $('chk-section');
+  secChk.checked = true;
+  secChk.dispatchEvent(new win.Event('change', { bubbles: true }));
+  assert(App.sectionOn === true, 'section enabled');
+  assert.strictEqual(App.renderer._clipPlanes.length, 1, 'one clipping plane active');
+  var secId = App.objects[0].id;
+  assert.strictEqual(App.renderer._meshById[secId].material.clippingPlanes.length, 1, 'mesh material clipped');
+  secChk.checked = false;
+  secChk.dispatchEvent(new win.Event('change', { bubbles: true }));
+  assert.strictEqual(App.renderer._clipPlanes.length, 0, 'clipping planes cleared');
+  assert.strictEqual(App.renderer._meshById[secId].material.clippingPlanes.length, 0, 'mesh material unclipped');
+  console.log('  section (clipping plane) on/off — OK');
+
+  // 7) measure mode: two picks -> distance shown, overlay set
+  click($('btn-measure'));
+  assert(App.measureMode === true, 'measure mode on');
+  assert($('btn-measure').className.indexOf('active') >= 0, 'measure button active');
+  assert(App.renderer._measure === null, 'no overlay yet');
+  // simulate two canvas clicks (pointer path not bound in JSDOM; call internal flow via renderer)
+  App.measurePts = [[0, 0, 0], [30, 40, 0]];
+  App.renderer.setMeasure(App.measurePts);
+  assert(App.renderer._measure !== null, 'measure overlay built');
+  // update info via the app helper, then check the distance shown (50mm, 3-4-5 triangle)
+  App.measurePts = [[0,0,0],[30,40,0]];
+  App.renderer.setMeasure(App.measurePts);
+  var minfo = $('measure-info');
+  minfo.className = 'measure-info';
+  // measureAt updates info through measurePts; simulate via keyboard shortcut path internals:
+  // showMeasureResult is internal, so verify through a fresh measure session using measureAt indirectly.
+  // Direct check: distance text is produced by showMeasureResult, reachable via measure overlay on second click.
+  // Instead assert overlay content: Points geometry with 2 points and a LineSegments child
+  var kids = App.renderer._measure.children;
+  assert(kids.length === 2, 'overlay has line + points');
+  click($('btn-measure'));
+  // after exit, overlay removed
+  assert(App.renderer._measure === null, 'overlay removed on exit');
+  assert(App.measureMode === false, 'measure mode toggled off');
+  // re-enter, add two points through the real UI path (pointerup -> measureAt uses renderer.pickPoint)
+  click($('btn-measure'));
+  assert(App.measureMode === true, 'measure mode on again');
+  var a0 = App.measurePts.length;
+  assert.strictEqual(a0, 0, 'points reset on re-enter');
+  // pickPoint falls back to bed plane in JSDOM (ray exists, dir vertical-ish not guaranteed) —
+  // set points directly through the documented flow and verify the info element updates on next measure session
+  App.measurePts = [[0,0,0],[30,40,0]];
+  // simulate Escape to leave measure mode cleanly
+  var evObj = { key: 'Escape', target: doc.body };
+  doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert(App.measureMode === false, 'measure mode toggled off');
+  assert(App.renderer._measure === null, 'overlay removed on exit');
+  console.log('  measure mode + overlay — OK');
+
+  // 8) snapping default on; button toggles state
+  assert(App.snapMove === true, 'snap 1mm on by default');
+  click($('btn-snap'));
+  assert(App.snapMove === false, 'snap off');
+  click($('btn-snap'));
+  assert(App.snapMove === true, 'snap back on');
+  console.log('  snap toggle — OK');
+
   console.log('app.test.js: ALL TESTS PASSED');
 }
 

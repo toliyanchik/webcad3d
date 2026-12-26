@@ -473,6 +473,37 @@
     return mesh.edges;
   }
 
+  /* signed volume (mm^3) of a closed mesh; positive for outward CCW winding */
+  function volume(mesh) {
+    var p = mesh.pos, n = mesh.count;
+    var v = 0;
+    for (var i = 0; i + 2 < n; i += 3) {
+      var a = i * 3;
+      var x1 = p[a], y1 = p[a + 1], z1 = p[a + 2];
+      var x2 = p[a + 3], y2 = p[a + 4], z2 = p[a + 5];
+      var x3 = p[a + 6], y3 = p[a + 7], z3 = p[a + 8];
+      v += (x1 * (y2 * z3 - z2 * y3) - y1 * (x2 * z3 - z2 * x3) + z1 * (x2 * y3 - y2 * x3)) / 6;
+    }
+    return v;
+  }
+
+  /* surface area (mm^2); optional per-axis scale applied first */
+  function surfaceArea(mesh, sx, sy, sz) {
+    var p = mesh.pos, n = mesh.count;
+    sx = (sx === undefined) ? 1 : sx;
+    sy = (sy === undefined) ? 1 : sy;
+    sz = (sz === undefined) ? 1 : sz;
+    var area = 0;
+    for (var i = 0; i + 2 < n; i += 3) {
+      var a = i * 3;
+      var ax = (p[a + 3] - p[a]) * sx, ay = (p[a + 4] - p[a + 1]) * sy, az = (p[a + 5] - p[a + 2]) * sz;
+      var bx = (p[a + 6] - p[a]) * sx, by = (p[a + 7] - p[a + 1]) * sy, bz = (p[a + 8] - p[a + 2]) * sz;
+      var cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+      area += 0.5 * Math.sqrt(cx * cx + cy * cy + cz * cz);
+    }
+    return area;
+  }
+
   function triangleCount(mesh) { return mesh.count / 3; }
 
   CAD.mesh = {
@@ -480,6 +511,7 @@
     extrude: extrude, revolve: revolve, shapes: shapes,
     transform: transform, merge: merge, computeEdges: computeEdges, computeBBox: computeBBox,
     makeMesh: makeMesh, triangulate: triangulate, polyArea: polyArea, cleanPoly: cleanPoly,
-    triangleCount: triangleCount, flipWinding: flipWinding
+    triangleCount: triangleCount, flipWinding: flipWinding,
+    volume: volume, surfaceArea: surfaceArea
   };
 })(typeof window !== 'undefined' ? window : globalThis);
