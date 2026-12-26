@@ -14,10 +14,8 @@
     'uniform mat4 uVP;',
     'uniform mat3 uNormMat;',
     'varying vec3 vN;',
-    'varying vec3 vObj;',
     'void main() {',
     '  vec4 wp = uModel * vec4(aPos, 1.0);',
-    '  vObj = aPos;',
     '  vN = uNormMat * aNorm;',
     '  gl_Position = uVP * wp;',
     '}'
@@ -26,7 +24,6 @@
   var MESH_FS = [
     'precision mediump float;',
     'varying vec3 vN;',
-    'varying vec3 vObj;',
     'uniform vec3 uColor;',
     'uniform float uUnlit;',
     'void main() {',
