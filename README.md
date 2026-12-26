@@ -8,7 +8,7 @@
 версии — **WebView 67 / Chrome 67**), куда собирается автоматически через GitHub Actions.
 
 - 🌐 Веб-версия: **https://toliyanchik.github.io/webcad3d/**
-- 📦 APK для Android: раздел **Releases** (каждая сборка публикует `WebCAD3D-<N>.apk`)
+- 📦 APK для Android: раздел **Releases** — прямая ссылка на последнюю сборку: [WebCAD3D.apk](https://github.com/toliyanchik/webcad3d/releases/latest/download/WebCAD3D.apk)
 - 📄 Лицензия: **MIT**
 
 ## Возможности
@@ -69,7 +69,7 @@
 | Скачивание файлов | в браузере — Blob + `<a download>`; в Android — JS-мост `window.AndroidCAD.saveFile()` (MediaStore на API 29+, папка приложения на старых) |
 | Импорт файлов | `<input type="file">` + `WebChromeClient.onShowFileChooser` в Android |
 | Android | `minSdk 21`, `targetSdk 34`, без AndroidX, тема `Theme.Material`, кнопка «Назад» уходит в JS (`CAD.app.handleBack()`) |
-| APK | собирается в GitHub Actions (JDK 17, Gradle 8.9, AGP 8.5.2), подписан debug-ключом — устанавливается сразу |
+| APK | собирается в GitHub Actions (JDK 17, Gradle 8.9, AGP 8.5.2), подписан постоянным ключом из Secrets; `versionCode` растёт автоматически |
 
 ## Структура репозитория
 
@@ -121,7 +121,13 @@ Workflow `.github/workflows/build.yml` на каждый push в `main` и PR:
    валидирует фичи WASM, запускает тесты, публикует `web/` как артефакт.
 2. **pages** — выкладывает `web/` на GitHub Pages (только `main`).
 3. **android** — ставит JDK 17 и Android SDK 34, собирает `app-release.apk` через Gradle,
-   загружает APK в артефакты и создаёт GitHub Release `v1.0.<run_number>` с APK.
+   загружает APK в артефакты и создаёт GitHub Release `v1.0.<run_number>` с `WebCAD3D.apk`.
+
+   Подпись: постоянный ключ из GitHub Secrets (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASS`,
+   `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASS`); если секреты не заданы, используется debug-ключ.
+   `versionCode = github.run_number`, `versionName = 1.0.<run_number>` — поэтому обновления
+   ставятся поверх установленного приложения. (Сборки до v1.0.6 были подписаны разными
+   debug-ключами — их нужно один раз удалить перед установкой новой версии.)
 
 ## Лицензия
 

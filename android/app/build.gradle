@@ -2,6 +2,18 @@ plugins {
     id 'com.android.application'
 }
 
+// CI passes GITHUB_RUN_NUMBER so every build gets a strictly increasing versionCode
+// (Android only allows an upgrade over an installed app with a higher versionCode
+// and the same signing key).
+def runNumber = 0
+def rn = System.getenv('GITHUB_RUN_NUMBER')
+if (rn != null && rn ==~ /\d+/) {
+    runNumber = rn.toInteger()
+}
+// Persistent release key (provided by CI via secrets). Local builds fall back to the debug key.
+def keystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
+def hasReleaseKey = keystorePath != null && new File(keystorePath).exists() && System.getenv('ANDROID_KEYSTORE_PASS') != null
+
 android {
     namespace 'com.toliyanchik.webcad'
     compileSdk 34
@@ -10,8 +22,8 @@ android {
         applicationId "com.toliyanchik.webcad"
         minSdk 21
         targetSdk 34
-        versionCode 1
-        versionName "1.0.0"
+        versionCode Math.max(1, runNumber)
+        versionName runNumber > 0 ? "1.0.${runNumber}" : "1.0.0"
     }
 
     compileOptions {
@@ -27,11 +39,26 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            if (hasReleaseKey) {
+                storeFile file(keystorePath)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASS')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASS')
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
-            // Signed with the standard debug key so the APK is installable as-is.
-            signingConfig signingConfigs.debug
+            // Persistent release key when CI secrets are available, otherwise the debug key.
+            if (hasReleaseKey) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
         }
     }
 

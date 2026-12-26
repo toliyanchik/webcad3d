@@ -110,13 +110,28 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build release APK (debug-signed, installable)
+      - name: Decode persistent signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/android/release.keystore"
+            echo "ANDROID_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/release.keystore" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 secret is not set — using debug signing"
+          fi
+
+      - name: Build release APK (persistently signed, installable/upgradable)
+        env:
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: gradle -p android assembleRelease --no-daemon --stacktrace
 
       - name: Collect APK
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk "dist/WebCAD3D-${{ github.run_number }}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/WebCAD3D.apk"
           ls -la dist
 
       - name: Upload APK artifact
@@ -136,8 +151,11 @@ jobs:
             Автоматическая сборка **WebCAD 3D**.
 
             **Файлы:**
-            - `WebCAD3D-${{ github.run_number }}.apk` — Android-приложение (WebView-обёртка, Android 5.0+, WebView 67+)
+            - `WebCAD3D.apk` — Android-приложение (WebView-обёртка, Android 5.0+, WebView 67+), `versionCode ${{ github.run_number }}`, `versionName 1.0.${{ github.run_number }}`
+              Прямая ссылка на последнюю сборку: https://github.com/${{ github.repository }}/releases/latest/download/WebCAD3D.apk
             - Веб-версия (GitHub Pages): https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+
+            APK подписан постоянным ключом, `versionCode` растёт с каждой сборкой — новые версии ставятся поверх старых без удаления.
 
             **Что внутри:** браузерный 3D CAD (примитивы, эскизы с выдавливанием, тела вращения, булевы операции CSG, импорт/экспорт STL/OBJ, проекты JSON) и WASM-слайсер, собирающий G-code для Marlin с предпросмотром слоёв.
 
