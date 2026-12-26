@@ -216,9 +216,11 @@ async function run() {
   click(btnMove);
   assert(App.moveMode === true, 'move mode enabled');
   assert(btnMove.className.indexOf('active') >= 0, 'move button active');
+  var realRay = App.renderer.ray(400, 300);
+  assert(realRay && realRay.origin && realRay.dir, 'renderer.ray returns {origin, dir}');
   var origPick = App.renderer.pick, origRay = App.renderer.ray;
   App.renderer.pick = function () { return vase.id; };
-  App.renderer.ray = function (sx, sy) { return { o: [sx, sy, 10], d: [0, 0, -1] }; };
+  App.renderer.ray = function (sx, sy) { return { origin: [sx, sy, 10], dir: [0, 0, -1] }; };
   var vx0 = vase.pos[0], vy0 = vase.pos[1];
   var canvasEl = $('viewport');
   canvasEl.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 100, clientY: 100, button: 0, bubbles: true }));

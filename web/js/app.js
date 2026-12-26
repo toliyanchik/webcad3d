@@ -1296,10 +1296,11 @@
     }
     function rayToPlane(sx, sy, planeZ) {
       var r = App.renderer.ray(sx, sy);
-      if (!r || Math.abs(r.d[2]) < 1e-6) return null;
-      var t = (planeZ - r.o[2]) / r.d[2];
+      if (!r || !r.origin || !r.dir || Math.abs(r.dir[2]) < 1e-6) return null;
+      var o = r.origin, d = r.dir;
+      var t = (planeZ - o[2]) / d[2];
       if (!isFinite(t)) return null;
-      return [r.o[0] + r.d[0] * t, r.o[1] + r.d[1] * t];
+      return [o[0] + d[0] * t, o[1] + d[1] * t];
     }
     function findObject(id) {
       var i;
