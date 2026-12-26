@@ -276,11 +276,12 @@
       <p><b>Слои:</b> стенки (оранжевые) строятся на каждом слое, включая первый и последний; на нижних и верхних слоях дополнительно заполняется сплошная крышка/дно (голубая, «Слоёв крышки»), внутри — заполнение (синее).</p>
       <p><b>Форматы:</b> импорт STL (бинарный и ASCII), экспорт STL/OBJ, проект в JSON (автосохранение в localStorage).</p>
       <p><b>Ограничения слайсера:</b> без поддержек, один экструдер, стол 220×220 мм; до 200 000 треугольников на нарезку; булевы операции на очень больших сетках могут выполняться медленно.</p>
-      <p class="hint">Сборка: WebGL 1 + WebAssembly (MVP) — совместимо со старыми Android WebView (Chrome 67+). Лицензия MIT.</p>
+      <p class="hint">Сборка: three.js (WebGL 1/2) + WebAssembly (MVP) — совместимо со старыми Android WebView (Chrome 67+). Лицензия MIT.</p>
     </div>
   </div>
 </div>
 
+<script src="vendor/three.min.js"></script>
 <script src="js/math.js"></script>
 <script src="js/mesh.js"></script>
 <script src="js/csg.js"></script>

@@ -12,29 +12,116 @@ var root = path.resolve(__dirname, '..');
 var webDir = path.join(root, 'web');
 
 function fakeGL() {
-  var calls = { drawArrays: 0, bufferData: 0, ptrs: [], buffers: [] };
+  var calls = { drawArrays: 0, drawElements: 0, bufferData: 0, ptrs: [], buffers: [] };
+  var attrCounter = 0;
   var gl = {
+    /* constants used by app assertions and three.js */
     VERTEX_SHADER: 35633, FRAGMENT_SHADER: 35632, COMPILE_STATUS: 35713, LINK_STATUS: 35714,
-    ARRAY_BUFFER: 34962, STATIC_DRAW: 35044, DYNAMIC_DRAW: 35048,
-    COLOR_BUFFER_BIT: 16384, DEPTH_BUFFER_BIT: 256, DEPTH_TEST: 2929, LEQUAL: 515,
-    CULL_FACE: 2884, BLEND: 3042, POLYGON_OFFSET_FILL: 32823, FLOAT: 5126, TRIANGLES: 4, LINES: 1,
+    ARRAY_BUFFER: 34962, ELEMENT_ARRAY_BUFFER: 34963, STATIC_DRAW: 35044, DYNAMIC_DRAW: 35048,
+    COLOR_BUFFER_BIT: 16384, DEPTH_BUFFER_BIT: 256, STENCIL_BUFFER_BIT: 1024,
+    DEPTH_TEST: 2929, LEQUAL: 515, LESS: 513, CULL_FACE: 2884, BLEND: 3042, SCISSOR_TEST: 3089,
+    STENCIL_TEST: 2960, POLYGON_OFFSET_FILL: 32823, FLOAT: 5126, UNSIGNED_BYTE: 5121,
+    UNSIGNED_SHORT: 5123, UNSIGNED_INT: 5125, TRIANGLES: 4, LINES: 1, POINTS: 0,
+    TEXTURE_2D: 3553, TEXTURE_CUBE_MAP: 34067, TEXTURE0: 33984,
+    MAX_TEXTURE_SIZE: 3379, MAX_CUBE_MAP_TEXTURE_SIZE: 34076, MAX_TEXTURE_IMAGE_UNITS: 34930,
+    MAX_COMBINED_TEXTURE_IMAGE_UNITS: 35661, MAX_VERTEX_TEXTURE_IMAGE_UNITS: 35660,
+    MAX_VERTEX_ATTRIBS: 34921, MAX_VARYING_VECTORS: 36348,
+    MAX_VERTEX_UNIFORM_VECTORS: 36347, MAX_FRAGMENT_UNIFORM_VECTORS: 36349,
+    MAX_RENDERBUFFER_SIZE: 34024, MAX_VIEWPORT_DIMS: 3386,
+    ALIASED_LINE_WIDTH_RANGE: 33902, ALIASED_POINT_SIZE_RANGE: 33901,
+    ACTIVE_ATTRIBUTES: 35721, ACTIVE_UNIFORMS: 35718,
+    HIGH_FLOAT: 36338, MEDIUM_FLOAT: 36337, LOW_FLOAT: 36336,
+    FLOAT_VEC2: 35664, FLOAT_VEC3: 35665, FLOAT_VEC4: 35666,
+    FLOAT_MAT2: 35674, FLOAT_MAT3: 35675, FLOAT_MAT4: 35676,
+    INT: 5124, BOOL: 35670, SAMPLER_2D: 35678, VERSION: 7938,
+    FRONT: 1028, BACK: 1029, CW: 2304, CCW: 2305,
+    FRAMEBUFFER: 36160, RENDERBUFFER: 36161, FRAMEBUFFER_COMPLETE: 36053,
     _calls: calls,
+    canvas: null,
+    /* shaders / programs */
     createShader: function () { return {}; }, shaderSource: function () { }, compileShader: function () { },
     getShaderParameter: function () { return true; }, getShaderInfoLog: function () { return ''; },
     deleteShader: function () { },
-    createProgram: function () { return {}; }, attachShader: function () { }, linkProgram: function () { },
-    getProgramParameter: function () { return true; }, getProgramInfoLog: function () { return ''; },
-    getAttribLocation: function (p, name) { return name === 'aPos' ? 0 : 1; },
+    createProgram: function () { return { _attrs: {} }; }, attachShader: function () { },
+    deleteProgram: function () { },
+    bindAttribLocation: function () { }, linkProgram: function () { },
+    getProgramParameter: function (p, pname) {
+      if (pname === 35714) return true;  /* LINK_STATUS */
+      if (pname === 35721) return 3;     /* ACTIVE_ATTRIBUTES */
+      if (pname === 35718) return 4;     /* ACTIVE_UNIFORMS */
+      return 0;
+    },
+    getProgramInfoLog: function () { return ''; },
+    getActiveAttrib: function (p, i) {
+      return [{ name: 'position', type: 35665, size: 1 },
+              { name: 'normal', type: 35665, size: 1 },
+              { name: 'color', type: 35665, size: 1 }][i] || null;
+    },
+    getActiveUniform: function (p, i) {
+      return [{ name: 'modelViewMatrix', type: 35676, size: 1 },
+              { name: 'projectionMatrix', type: 35676, size: 1 },
+              { name: 'normalMatrix', type: 35675, size: 1 },
+              { name: 'diffuse', type: 35665, size: 1 }][i] || null;
+    },
+    getAttribLocation: function (p, name) {
+      if (!p._attrs) p._attrs = {};
+      if (!(name in p._attrs)) p._attrs[name] = attrCounter++;
+      return p._attrs[name];
+    },
     getUniformLocation: function () { return {}; },
-    createBuffer: function () { return {}; }, bindBuffer: function () { }, bufferData: function (t, d) { calls.bufferData++; calls.buffers.push(d); },
-    deleteBuffer: function () { },
+    useProgram: function () { },
+    /* buffers / attributes */
+    createBuffer: function () { return {}; }, bindBuffer: function () { },
+    bufferData: function (t, d) { calls.bufferData++; if (d && d.length) calls.buffers.push(d); },
+    bufferSubData: function () { }, deleteBuffer: function () { },
     enableVertexAttribArray: function () { }, disableVertexAttribArray: function () { },
-    vertexAttribPointer: function (loc, size, type, norm, stride, offset) { calls.ptrs.push({ size: size, stride: stride, offset: offset }); }, vertexAttrib3f: function () { },
-    useProgram: function () { }, uniformMatrix4fv: function () { }, uniformMatrix3fv: function () { },
-    uniform3f: function () { }, uniform1f: function () { },
-    drawArrays: function () { calls.drawArrays++; }, viewport: function () { }, clearColor: function () { },
-    clear: function () { }, enable: function () { }, disable: function () { }, depthFunc: function () { },
-    polygonOffset: function () { }
+    vertexAttribPointer: function (loc, size, type, norm, stride, offset) { calls.ptrs.push({ size: size, stride: stride, offset: offset }); },
+    vertexAttribDivisor: function () { }, vertexAttrib3f: function () { },
+    /* uniforms */
+    uniform1f: function () { }, uniform1i: function () { },
+    uniform2f: function () { }, uniform3f: function () { }, uniform4f: function () { },
+    uniform1fv: function () { }, uniform2fv: function () { }, uniform3fv: function () { }, uniform4fv: function () { },
+    uniform1iv: function () { },
+    uniformMatrix2fv: function () { }, uniformMatrix3fv: function () { }, uniformMatrix4fv: function () { },
+    /* draw / clear / state */
+    drawArrays: function () { calls.drawArrays++; },
+    drawElements: function () { calls.drawElements++; },
+    drawArraysInstanced: function () { calls.drawArrays++; },
+    drawElementsInstanced: function () { calls.drawElements++; },
+    viewport: function () { }, clearColor: function () { }, clearDepth: function () { },
+    clearStencil: function () { }, clear: function () { },
+    colorMask: function () { }, depthMask: function () { }, depthFunc: function () { }, depthRange: function () { },
+    stencilFunc: function () { }, stencilOp: function () { }, stencilMask: function () { },
+    blendFunc: function () { }, blendEquation: function () { },
+    blendFuncSeparate: function () { }, blendEquationSeparate: function () { }, blendColor: function () { },
+    frontFace: function () { }, cullFace: function () { }, lineWidth: function () { },
+    enable: function () { }, disable: function () { }, polygonOffset: function () { }, scissor: function () { },
+    /* context info */
+    getParameter: function (pname) {
+      if (pname === 33902 || pname === 33901) return new Float32Array([1, 1024]);
+      if (pname === 3386) return new Int32Array([4096, 4096]);
+      if (pname === 7938) return 'WebGL 1.0 (fake)';
+      return 4096;
+    },
+    getShaderPrecisionFormat: function () { return { rangeMin: 127, rangeMax: 127, precision: 23 }; },
+    getContextAttributes: function () { return { alpha: false, antialias: true, depth: true, stencil: false }; },
+    getSupportedExtensions: function () { return []; },
+    getExtension: function () { return null; },
+    getError: function () { return 0; },
+    isContextLost: function () { return false; },
+    /* textures / framebuffers (touched by three.js init) */
+    createTexture: function () { return {}; }, bindTexture: function () { }, deleteTexture: function () { },
+    activeTexture: function () { }, texParameteri: function () { }, texParameterf: function () { },
+    texImage2D: function () { }, texSubImage2D: function () { }, compressedTexImage2D: function () { },
+    pixelStorei: function () { }, generateMipmap: function () { },
+    createFramebuffer: function () { return {}; }, bindFramebuffer: function () { }, deleteFramebuffer: function () { },
+    deleteRenderbuffer: function () { }, invalidateFramebuffer: function () { },
+    framebufferTexture2D: function () { }, checkFramebufferStatus: function () { return 36053; },
+    createRenderbuffer: function () { return {}; }, bindRenderbuffer: function () { },
+    renderbufferStorage: function () { }, framebufferRenderbuffer: function () { },
+    createSampler: function () { return {}; }, deleteSampler: function () { }, bindSampler: function () { },
+    drawBuffers: function () { }, readBuffer: function () { },
+    flush: function () { }, finish: function () { }
   };
   return gl;
 }
@@ -73,7 +160,7 @@ var doc = win.document;
 win.console = console;
 
 // load scripts in the same order as index.html
-var scripts = ['math.js', 'mesh.js', 'csg.js', 'stl.js', 'renderer.js', 'slicer_wasm.js', 'slicer.js', 'app.js'];
+var scripts = ['../vendor/three.min.js', 'math.js', 'mesh.js', 'csg.js', 'stl.js', 'renderer.js', 'slicer_wasm.js', 'slicer.js', 'app.js'];
 scripts.forEach(function (f) {
   var code = fs.readFileSync(path.join(webDir, 'js', f), 'utf8');
   try {
@@ -120,18 +207,18 @@ async function run() {
   await sleep(30);
   assert(win.fakeGL._calls.drawArrays > 0, 'renderer issued draw calls');
   console.log('  WebGL draw calls via stub: ' + win.fakeGL._calls.drawArrays + ' — OK');
-  /* regression: grid/axes must be drawn with the interleaved stride/offset, not as raw colors */
+  /* regression: grid must upload real vec3 positions (not raw colors as vertices) */
   var ptrs = win.fakeGL._calls.ptrs;
-  var interleaved = ptrs.filter(function (p) { return p.size === 3 && p.stride === 24 && p.offset === 12; });
-  assert(interleaved.length > 0, 'interleaved vertexAttribPointer stride=24 offset=12 used for grid/axes');
+  var size3 = ptrs.filter(function (p) { return p.size === 3; });
+  assert(size3.length >= 2, 'three.js sets vec3 vertex attributes (position/color)');
   var bufs = win.fakeGL._calls.buffers;
   var gridFound = false;
   for (var bi = 0; bi < bufs.length; bi++) {
     var b = bufs[bi];
-    if (b && b.length === 600 && b[0] === -110 && b[1] === -110 && b[2] === 0 && b[6] === 110 && b[7] === -110 && b[8] === 0) gridFound = true;
+    if (b && b.length === 300 && b[0] === -110 && b[1] === -110 && b[2] === 0 && b[3] === 110 && b[4] === -110 && b[5] === 0) gridFound = true;
   }
-  assert(gridFound, 'grid buffer holds grid vertex positions (first line y=-110 from x=-110 to x=110)');
-  console.log('  grid uses interleaved stride 24 / color offset 12 — OK');
+  assert(gridFound, 'grid position buffer uploaded (first line y=-110, x=-110..110)');
+  console.log('  grid positions uploaded as vec3 buffer — OK');
 
   // add primitive via UI button
   var boxBtn = doc.querySelector('[data-prim="box"]');

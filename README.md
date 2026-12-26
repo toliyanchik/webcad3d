@@ -68,7 +68,7 @@
 | JavaScript | только ES5-синтаксис (`var`, `function`), без `?.`, `??`, `??=`, optional chaining, `let/const`, шаблонных строк, `.flat()`, `Object.fromEntries` и т.п. |
 | WASM | `clang --target=wasm32 -mcpu=mvp`; в CI проверяется `wasm-validate` с отключёнными post-MVP фичами (bulk-memory, sign-ext, sat-float-to-int, mutable-globals, multi-value, reference-types, SIMD) |
 | Загрузка WASM | base64 в `js/slicer_wasm.js` → `WebAssembly.instantiate` (не требует `fetch` на `file://`) |
-| Графика | **WebGL 2**, если доступен (Android 8.1+ / свежие драйверы), автоматический откат на **WebGL 1** (старые WebView/GPU); GLSL ES 1.00, без расширений |
+| Графика | Рендерер на **three.js r149** (в комплекте, `web/vendor/`): WebGL 2 если доступен (Android 8.1+), автоматический откат на WebGL 1; без расширения, работает с WebView 67 |
 | CSS | без `gap` у flexbox, `inset`, `clamp()`, `aspect-ratio`, `:is()`, `env()`; CSS-переменные (Chrome 49+) |
 | Скрипты | классические `<script>`, без ES-модулей и сборщиков |
 | Скачивание файлов | в браузере — Blob + `<a download>`; в Android — JS-мост `window.AndroidCAD.saveFile()` (MediaStore на API 29+, папка приложения на старых) |
