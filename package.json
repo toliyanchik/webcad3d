@@ -17,5 +17,8 @@
   "devDependencies": {
     "jsdom": "^31.3.0",
     "wabt": "^1.0.39"
+  },
+  "engines": {
+    "node": ">=22.19"
   }
 }
