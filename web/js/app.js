@@ -34,6 +34,10 @@
     if (n > 1048576) return (n / 1048576).toFixed(1) + ' МБ';
     return (n / 1024).toFixed(0) + ' КБ';
   }
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
 
   var App = {
     objects: [], selected: [], nextId: 1,
@@ -44,6 +48,7 @@
     gcode: null, sliceInfo: null,
     fileMode: null,
     moveMode: false,
+    multiSelect: false,
     _renderQueued: false,
     _pendingSnap: null,
     _toastTimer: null
@@ -512,7 +517,9 @@
     App.selected = [ob.id];
     App.syncSelection();
     commit();
-    if (wasEmpty) fitView();
+    if (isMobile()) closeDrawers();
+    if (wasEmpty || isMobile()) fitView();
+    setStatus('Создано: ' + ob.name);
   }
 
   function createSketch() {
@@ -533,7 +540,9 @@
     App.selected = [ob.id];
     App.syncSelection();
     commit();
+    if (isMobile()) closeDrawers();
     fitView();
+    setStatus('Создано: ' + ob.name);
   }
 
   function createRevolve() {
@@ -561,48 +570,58 @@
     App.selected = [ob.id];
     App.syncSelection();
     commit();
+    if (isMobile()) closeDrawers();
     fitView();
+    setStatus('Создано: ' + ob.name);
   }
 
   var BOOL_NAMES = { union: 'Объединение', subtract: 'Вычитание', intersect: 'Пересечение' };
 
   function doBoolean(op) {
     var sel = getSelectedObjects();
-    if (sel.length !== 2) {
-      toast('Выберите ровно два объекта: A (цель) и B (инструмент). Ctrl/Shift + клик.');
+    if (sel.length < 2) {
+      toast('Выберите минимум два объекта: A (цель) и B (инструмент). На телефоне включите «Выбор нескольких».');
       return;
     }
-    var A = sel[0], B = sel[1];
-    setStatus('Булева операция: ' + BOOL_NAMES[op] + '…');
-    var res;
+    var A = sel[0];
+    var curMesh = A.mesh, curMat = A.matrix;
+    setStatus('Булева операция: ' + BOOL_NAMES[op] + ' (' + sel.length + ' объекта)…');
+    var k, B, res;
     try {
-      res = CAD.csg.apply(op, A.mesh, A.matrix, B.mesh, B.matrix);
+      for (k = 1; k < sel.length; k++) {
+        B = sel[k];
+        res = CAD.csg.apply(op, curMesh, curMat, B.mesh, B.matrix);
+        if (!res.count) {
+          toast('Результат пуст — объекты не пересекаются');
+          updateInfo();
+          return;
+        }
+        curMesh = res;
+        curMat = M4.identity();
+      }
     } catch (e) {
       console.error(e);
       toast('Ошибка булевой операции: ' + (e && e.message ? e.message : e));
       updateInfo();
       return;
     }
-    if (!res.count) {
-      toast('Результат пуст — объекты не пересекаются');
-      updateInfo();
-      return;
-    }
     snapshot();
-    A.mesh = res;
+    A.mesh = curMesh;
     A.pos = [0, 0, 0];
     A.rot = [0, 0, 0];
     A.scale = [1, 1, 1];
-    A.ver = (A.ver || 0) + 1;
     updateMatrix(A);
-    var newObjs = [], i;
-    for (i = 0; i < App.objects.length; i++) if (App.objects[i].id !== B.id) newObjs.push(App.objects[i]);
+    var removeSet = {}, i;
+    for (i = 1; i < sel.length; i++) removeSet[sel[i].id] = true;
+    var newObjs = [];
+    for (i = 0; i < App.objects.length; i++) if (!removeSet[App.objects[i].id]) newObjs.push(App.objects[i]);
     App.objects = newObjs;
     A.name = uniqueName(BOOL_NAMES[op]);
     App.selected = [A.id];
     App.syncSelection();
     commit();
-    toast(BOOL_NAMES[op] + ': ' + (res.count / 3) + ' треугольников');
+    if (isMobile()) closeDrawers();
+    toast(BOOL_NAMES[op] + ' (' + sel.length + ' объектов): ' + (curMesh.count / 3) + ' треугольников');
   }
 
   function bakeSelected() {
@@ -653,23 +672,47 @@
     toast('Опущено на стол и центрировано');
   }
 
+  function addCopy(src) {
+    return addObject(src.name + ' копия', src.mesh, {
+      pos: [src.pos[0] + 12, src.pos[1] + 12, src.pos[2]],
+      rot: src.rot, scale: src.scale, color: src.color, visible: true
+    });
+  }
+
   function duplicateSelected() {
     var sel = getSelectedObjects();
     if (!sel.length) { toast('Ничего не выбрано'); return; }
     snapshot();
     var newIds = [], i;
-    for (i = 0; i < sel.length; i++) {
-      var src = sel[i];
-      var copy = addObject(src.name + ' копия', src.mesh, {
-        pos: [src.pos[0] + 12, src.pos[1] + 12, src.pos[2]],
-        rot: src.rot, scale: src.scale, color: src.color, visible: true, rawName: true
-      });
-      copy.name = uniqueName(copy.name);
-      newIds.push(copy.id);
-    }
+    for (i = 0; i < sel.length; i++) newIds.push(addCopy(sel[i]).id);
     App.selected = newIds;
     App.syncSelection();
     commit();
+    if (isMobile()) closeDrawers();
+    toast('Создано копий: ' + newIds.length);
+  }
+
+  function duplicateOne(ob) {
+    snapshot();
+    var copy = addCopy(ob);
+    App.selected = [copy.id];
+    App.syncSelection();
+    commit();
+    toast('Копия: ' + copy.name);
+  }
+
+  function newProject() {
+    if (!App.objects.length) { toast('Сцена уже пуста'); return; }
+    if (global.confirm && !global.confirm('Начать с пустой сцены? Текущую сцену можно вернуть кнопкой ↶.')) return;
+    snapshot();
+    App.objects = [];
+    App.selected = [];
+    App.nextId = 1;
+    App.syncSelection();
+    commit();
+    if (isMobile()) closeDrawers();
+    fitView();
+    toast('Новый пустой проект — добавляйте тела');
   }
 
   function deleteSelected() {
@@ -713,6 +756,14 @@
         var sw = document.createElement('span');
         sw.className = 'obj-swatch';
         sw.style.background = 'rgb(' + Math.round(ob.color[0] * 255) + ',' + Math.round(ob.color[1] * 255) + ',' + Math.round(ob.color[2] * 255) + ')';
+        if (App.multiSelect || App.selected.length > 1) {
+          var ord = document.createElement('span');
+          var oi = App.selected.indexOf(ob.id);
+          ord.className = 'obj-order' + (oi >= 0 ? '' : ' off');
+          ord.textContent = oi >= 0 ? String(oi + 1) : '+';
+          ord.title = oi >= 0 ? 'Порядок в булевой операции' : 'Добавить к выбору';
+          row.appendChild(ord);
+        }
         var nm = document.createElement('span');
         nm.className = 'obj-name';
         nm.textContent = ob.name;
@@ -720,14 +771,18 @@
         eye.className = 'obj-btn' + (ob.visible ? '' : ' off');
         eye.textContent = ob.visible ? '●' : '○';
         eye.title = 'Показать / скрыть';
+        var dup = document.createElement('button');
+        dup.className = 'obj-btn obj-dup';
+        dup.textContent = '⧉';
+        dup.title = 'Дублировать';
         var del = document.createElement('button');
         del.className = 'obj-btn';
         del.textContent = '×';
         del.title = 'Удалить';
-        row.appendChild(sw); row.appendChild(nm); row.appendChild(eye); row.appendChild(del);
+        row.appendChild(sw); row.appendChild(nm); row.appendChild(eye); row.appendChild(dup); row.appendChild(del);
         on(row, 'click', function (e) {
-          if (e.target === eye || e.target === del) return;
-          if (e.ctrlKey || e.metaKey || e.shiftKey) App.toggleSelect(ob.id);
+          if (e.target === eye || e.target === del || e.target === dup) return;
+          if (App.multiSelect || e.ctrlKey || e.metaKey || e.shiftKey) App.toggleSelect(ob.id);
           else App.selectOnly(ob.id);
         });
         on(eye, 'click', function (e) {
@@ -735,6 +790,10 @@
           snapshot();
           ob.visible = !ob.visible;
           commit();
+        });
+        on(dup, 'click', function (e) {
+          e.stopPropagation();
+          duplicateOne(ob);
         });
         on(del, 'click', function (e) {
           e.stopPropagation();
@@ -749,6 +808,34 @@
         list.appendChild(row);
       })(App.objects[i]);
     }
+    updateBoolHint();
+  }
+
+  function updateBoolHint() {
+    var hint = $('bool-hint');
+    var multiBtn = $('btn-multi');
+    if (multiBtn) multiBtn.className = 'btn small full' + (App.multiSelect ? ' active' : '');
+    if (document.body) document.body.classList.toggle('multi-select', !!App.multiSelect);
+    if (!hint) return;
+    var sel = getSelectedObjects();
+    if (!sel.length) {
+      hint.innerHTML = 'Выберите минимум два объекта: A — цель, B — инструмент.';
+      return;
+    }
+    var parts = [], i;
+    for (i = 0; i < sel.length; i++) {
+      var label = i === 0 ? 'A' : (i === 1 ? 'B' : String.fromCharCode(65 + i));
+      parts.push('<b>' + label + '</b> ' + escapeHtml(sel[i].name));
+    }
+    hint.innerHTML = 'Выбрано: ' + parts.join(' · ') +
+      (sel.length < 2 ? ' — добавьте ещё объект (Ctrl/Shift+клик или «Выбор нескольких»).' : '');
+  }
+
+  function setMultiSelect(v) {
+    App.multiSelect = !!v;
+    refreshObjectList();
+    requestRender();
+    toast(App.multiSelect ? 'Выбор нескольких: отмечайте объекты в списке или на сцене' : 'Обычный выбор: один объект');
   }
 
   function refreshProps() {
@@ -993,6 +1080,7 @@
     for (i = 0; i < els.length; i++) {
       on(els[i], 'click', function () { createPrimitive(this.getAttribute('data-prim')); });
     }
+    on($('btn-new'), 'click', newProject);
     on($('btn-sketch'), 'click', createSketch);
     on($('btn-revolve'), 'click', createRevolve);
 
@@ -1000,6 +1088,25 @@
     els = document.querySelectorAll('[data-bool]');
     for (i = 0; i < els.length; i++) {
       on(els[i], 'click', function () { doBoolean(this.getAttribute('data-bool')); });
+    }
+    on($('btn-multi'), 'click', function () { setMultiSelect(!App.multiSelect); });
+
+    /* collapsible sections (phone-friendly) */
+    els = document.querySelectorAll('#panel-left > .sect > h3');
+    for (i = 0; i < els.length; i++) {
+      (function (h) {
+        on(h, 'click', function () {
+          h.parentNode.classList.toggle('collapsed');
+          setTimeout(requestRender, 60);
+        });
+      })(els[i]);
+    }
+    if (isMobile()) {
+      var collapsed = ['sect-sketch', 'sect-revolve', 'sect-file'];
+      for (i = 0; i < collapsed.length; i++) {
+        var secs = document.querySelectorAll('.' + collapsed[i]);
+        for (var si = 0; si < secs.length; si++) secs[si].classList.add('collapsed');
+      }
     }
 
     /* properties */
@@ -1281,8 +1388,8 @@
       var sx = clientX - rect.left, sy = clientY - rect.top;
       var id = App.renderer.pick(sx, sy, App.objects);
       if (id < 0 || id === undefined) {
-        if (!additive) App.selectOnly(null);
-      } else if (additive) {
+        if (!additive && !App.multiSelect) App.selectOnly(null);
+      } else if (additive || App.multiSelect) {
         App.toggleSelect(id);
       } else {
         App.selectOnly(id);
@@ -1502,6 +1609,9 @@
       e.preventDefault();
     } else if ((e.ctrlKey || e.metaKey) && (key === 'y' || key === 'Y' || code === 89)) {
       App.redo();
+      e.preventDefault();
+    } else if ((e.ctrlKey || e.metaKey) && (key === 'd' || key === 'D' || code === 68)) {
+      duplicateSelected();
       e.preventDefault();
     } else if (key === 'Escape' || code === 27) {
       $('help-modal').className = 'modal hidden';

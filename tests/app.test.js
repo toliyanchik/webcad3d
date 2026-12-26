@@ -429,6 +429,71 @@ async function run() {
   assert.strictEqual(App.objects.length, n0 - 1, 'union merged two objects');
   console.log('  all primitives/sketches/revolves + union — OK');
 
+  // duplicate via object row button ⧉ + undo
+  var nDup0 = App.objects.length;
+  var dupRowBtn = doc.querySelector('#object-list .obj-row .obj-dup');
+  assert(dupRowBtn, 'object row copy button exists');
+  click(dupRowBtn);
+  assert.strictEqual(App.objects.length, nDup0 + 1, 'row copy adds object');
+  var copied = App.objects[App.objects.length - 1];
+  assert(/копия/.test(copied.name), 'copy name: ' + copied.name);
+  assert(App.selected.length === 1 && App.selected[0] === copied.id, 'copy is selected');
+  click($('btn-undo'));
+  assert.strictEqual(App.objects.length, nDup0, 'undo removes copy');
+  console.log('  duplicate object from list row — OK');
+
+  // multi-select toggle + union of 3 boxes (phone-friendly UI)
+  for (var bi2 = 0; bi2 < 3; bi2++) {
+    click(doc.querySelector('[data-prim="box"]'));
+    setVal('pr-x', String(20 + bi2 * 8));
+    setVal('pr-y', String(bi2 * 6));
+  }
+  assert.strictEqual(App.objects.length, nDup0 + 3, '3 boxes added');
+  var multiBtn = $('btn-multi');
+  App.selectOnly(null);
+  click(multiBtn);
+  assert(App.multiSelect === true, 'multi-select on');
+  assert(multiBtn.className.indexOf('active') >= 0, 'multi button active');
+  var rows = doc.querySelectorAll('#object-list .obj-row');
+  var last3 = [rows[rows.length - 3], rows[rows.length - 2], rows[rows.length - 1]];
+  click(last3[0]); click(last3[1]); click(last3[2]);
+  assert.strictEqual(App.selected.length, 3, '3 objects selected via rows: ' + App.selected.length);
+  var boolHintText = $('bool-hint').textContent;
+  assert(/A/.test(boolHintText) && /B/.test(boolHintText) && /C/.test(boolHintText),
+    'bool hint shows A/B/C: ' + boolHintText);
+  var badges = doc.querySelectorAll('#object-list .obj-order:not(.off)');
+  assert.strictEqual(badges.length, 3, 'order badges: ' + badges.length);
+  assert(badges[0].textContent === '1' && badges[2].textContent === '3', 'badge order numbers');
+  var nUnion0 = App.objects.length;
+  click(doc.querySelector('[data-bool="union"]'));
+  assert.strictEqual(App.objects.length, nUnion0 - 2, 'union merged 3 objects into 1');
+  var merged = App.objects[App.objects.length - 1];
+  assert(merged.name.indexOf('Объединение') === 0, 'merged name: ' + merged.name);
+  assert(App.selected.length === 1 && App.selected[0] === merged.id, 'merged selected');
+  click(multiBtn);
+  assert(App.multiSelect === false, 'multi-select off');
+  assert.strictEqual(doc.querySelectorAll('#object-list .obj-order').length, 0, 'order badges hidden off-mode');
+  console.log('  multi-select + union of 3 objects — OK');
+
+  // new empty project + undo restores scene
+  var nBeforeNew = App.objects.length;
+  click($('btn-new'));
+  assert.strictEqual(App.objects.length, 0, 'new project clears scene');
+  click($('btn-undo'));
+  assert.strictEqual(App.objects.length, nBeforeNew, 'undo restores scene after new project');
+  console.log('  new empty project + undo — OK');
+
+  // topbar undo/redo buttons + collapsible sections (phone UI)
+  assert($('btn-undo') && $('btn-redo'), 'topbar undo/redo buttons exist');
+  assert($('btn-undo').getAttribute('title').indexOf('Отменить') >= 0, 'undo title');
+  assert($('btn-redo').getAttribute('title').indexOf('Вернуть') >= 0, 'redo title');
+  var fileSect = doc.querySelector('.sect-file');
+  click(fileSect.querySelector('h3'));
+  assert(fileSect.className.indexOf('collapsed') >= 0, 'section collapses on header tap');
+  click(fileSect.querySelector('h3'));
+  assert(fileSect.className.indexOf('collapsed') < 0, 'section expands again');
+  console.log('  topbar undo/redo + collapsible sections — OK');
+
   console.log('app.test.js: ALL TESTS PASSED');
 }
 

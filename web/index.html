@@ -15,16 +15,17 @@
     <button id="btn-toggle-left" class="tb icon" title="Модель">☰</button>
     <div class="brand">WebCAD<span class="brand-accent">3D</span></div>
     <div class="top-spacer"></div>
-    <button id="btn-undo" class="tb icon" title="Отменить (Ctrl+Z)">↶</button>
-    <button id="btn-redo" class="tb icon" title="Повторить (Ctrl+Y)">↷</button>
+    <button id="btn-undo" class="tb icon hist" title="Отменить действие (Ctrl+Z)" aria-label="Отменить">↶</button>
+    <button id="btn-redo" class="tb icon hist" title="Вернуть действие (Ctrl+Y)" aria-label="Вернуть">↷</button>
     <button id="btn-quick-stl" class="tb" title="Скачать 3D-модель в STL">STL</button>
     <button id="btn-help" class="tb" title="Справка">?</button>
     <button id="btn-toggle-right" class="tb accent" title="Слайсер">Слайсер</button>
   </header>
 
   <aside id="panel-left">
-    <section class="sect">
-      <h3>Создать тело</h3>
+    <section class="sect sect-create">
+      <h3>Создать тело с нуля</h3>
+      <button id="btn-new" class="btn small full" title="Очистить сцену и начать с пустого проекта">＋ Новый пустой проект</button>
       <div class="btn-grid">
         <button class="btn" data-prim="box">Бокс</button>
         <button class="btn" data-prim="cylinder">Цилиндр</button>
@@ -34,7 +35,7 @@
       </div>
     </section>
 
-    <section class="sect">
+    <section class="sect sect-sketch">
       <h3>Эскиз → выдавливание</h3>
       <div class="row">
         <label for="sk-shape">Фигура</label>
@@ -64,7 +65,7 @@
       <button id="btn-sketch" class="btn full accent">Выдавить эскиз</button>
     </section>
 
-    <section class="sect">
+    <section class="sect sect-revolve">
       <h3>Тело вращения</h3>
       <div class="row">
         <label for="rv-profile">Профиль</label>
@@ -86,24 +87,26 @@
       <button id="btn-revolve" class="btn full">Вращать</button>
     </section>
 
-    <section class="sect">
+    <section class="sect sect-bool">
       <h3>Булевы операции</h3>
       <div class="btn-grid three">
-        <button class="btn" data-bool="union" title="A + B">Объединить</button>
-        <button class="btn" data-bool="subtract" title="A − B">Вычесть</button>
+        <button class="btn" data-bool="union" title="A + B (можно 3 и больше)">Объединить</button>
+        <button class="btn" data-bool="subtract" title="A − B (можно вычесть несколько)">Вычесть</button>
         <button class="btn" data-bool="intersect" title="A ∩ B">Пересечь</button>
       </div>
-      <p class="hint">Выберите два объекта: первый — цель (A), второй — инструмент (B).<br>
-      Клик с зажатым Ctrl/Shift добавляет объект к выбору.</p>
+      <button id="btn-multi" class="btn small full" title="Отмечать несколько объектов для булевых операций">☑ Выбор нескольких объектов</button>
+      <p class="hint" id="bool-hint">Выберите минимум два объекта: A — цель, B — инструмент.</p>
+      <p class="hint">На телефоне включите «Выбор нескольких» и отмечайте объекты в списке или на сцене — порядок отметки задаёт A, B, C…</p>
     </section>
 
-    <section class="sect">
+    <section class="sect sect-objects">
       <h3>Объекты</h3>
       <div id="object-list"></div>
       <p class="hint" id="object-empty">Сцена пуста. Добавьте тело выше.</p>
+      <p class="hint">В строке: ● скрыть/показать · ⧉ дублировать · × удалить.</p>
     </section>
 
-    <section class="sect" id="props-sect">
+    <section class="sect sect-props" id="props-sect">
       <h3>Свойства</h3>
       <p class="hint" id="props-empty">Ничего не выбрано.</p>
       <div id="props-inner" class="hidden">
@@ -155,7 +158,7 @@
       </div>
     </section>
 
-    <section class="sect">
+    <section class="sect sect-file">
       <h3>Файл</h3>
       <div class="btn-grid two">
         <button id="btn-import" class="btn small">Импорт STL</button>
@@ -261,11 +264,14 @@
       <button id="btn-help-close" class="modal-close" title="Закрыть">×</button>
       <h2>WebCAD 3D — справка</h2>
       <p><b>Вращение:</b> левая кнопка мыши / один палец. <b>Панорама:</b> правая кнопка или Shift + левая / два пальца. <b>Масштаб:</b> колесо / щипок двумя пальцами.</p>
-      <p><b>Выбор:</b> клик по объекту или по строке в списке «Объекты». Ctrl/Shift + клик — добавить/убрать из выбора.</p>
-      <p><b>Перемещение:</b> выберите объект → панель «Свойства» → «Позиция, мм»: поля X/Y/Z или ползунки под ними (X/Y — центр на столе ±220 мм, Z — низ объекта). Или включите кнопку «✥ Двигать» внизу и тяните объект по столу мышью/пальцем (работает отмена Ctrl+Z).</p>
+      <p><b>С нуля:</b> «＋ Новый пустой проект» очищает сцену (отменяется кнопкой ↶). Добавляйте тела: Бокс, Цилиндр, Конус, Сфера, Тор, эскизы (прямоугольник, круг, многоугольник, звезда) с выдавливанием, тела вращения. Затем меняйте размер/позицию, дублируйте и объединяйте булевыми операциями — так можно собрать тест-модель для 3D-принтера.</p>
+      <p><b>Выбор и копирование:</b> клик по объекту или строке списка «Объекты». Кнопка «⧉» в строке объекта (или «Дублировать» в «Свойствах») создаёт копию со сдвигом. Ctrl/Shift + клик добавляет к выбору; на телефоне включите «☑ Выбор нескольких объектов» и отмечайте строки (порядок = A, B, C).</p>
+      <p><b>Перемещение:</b> выберите объект → панель «Свойства» → «Позиция, мм»: поля X/Y/Z или ползунки под ними (X/Y — центр на столе ±220 мм, Z — низ объекта). Или включите кнопку «✥ Двигать» внизу и тяните объект по столу мышью/пальцем.</p>
       <p><b>Размер:</b> выберите объект → «Свойства» → «Размер, мм»: поля X/Y/Z или ползунки под ними (мм). Также есть «Масштаб». Поворот — «Поворот, °». «Применить» запекает поворот/масштаб в геометрию.</p>
+      <p><b>Отмена/возврат:</b> кнопки ↶ и ↷ вверху экрана (до 60 действий), либо Ctrl+Z / Ctrl+Y. Также работают для перемещения, размеров, копирования, булевых операций и очистки.</p>
       <p><b>Скачать 3D-модель:</b> кнопка «STL» в верхней панели или «Файл» → «Экспорт STL» / «Экспорт OBJ» (экспортируются все видимые объекты в STL/OBJ, не G-code).</p>
-      <p><b>Булевы операции:</b> выберите два объекта (A — цель, B — инструмент) и нажмите «Объединить», «Вычесть» (A − B) или «Пересечь».</p>
+      <p><b>Булевы операции:</b> выберите 2 или больше объектов (A — цель, B, C… — инструменты) и нажмите «Объединить» (A+B+C…), «Вычесть» (A−B−C…) или «Пересечь». На телефоне включите «☑ Выбор нескольких» — в строках появятся номера 1, 2, 3…</p>
+      <p><b>Телефон:</b> панели открываются кнопками ☰ и «Слайсер», разделы сворачиваются нажатием на заголовок. Все кнопки увеличены под палец.</p>
       <p><b>Слайсер:</b> задайте параметры печати и нажмите «Нарезать G-code». Модель автоматически центрируется на столе 220×220 мм и опускается на Z=0. Затем включите «Показать траектории» и двигайте ползунок слоёв. Кнопка «Скачать .gcode» сохранит файл.</p>
       <p><b>Слои:</b> стенки (оранжевые) строятся на каждом слое, включая первый и последний; на нижних и верхних слоях дополнительно заполняется сплошная крышка/дно (голубая, «Слоёв крышки»), внутри — заполнение (синее).</p>
       <p><b>Форматы:</b> импорт STL (бинарный и ASCII), экспорт STL/OBJ, проект в JSON (автосохранение в localStorage).</p>

@@ -169,6 +169,10 @@
     var c = this.canvas;
     var dpr = Math.min(global.devicePixelRatio || 1, 2);
     var w = Math.max(1, c.clientWidth | 0), h = Math.max(1, c.clientHeight | 0);
+    /* phone/tablet optimisation: cap the framebuffer at ~1.8 MP so huge
+       high-DPI screens stay smooth on weak GPUs */
+    var maxPx = 1800000;
+    if (w * h * dpr * dpr > maxPx) dpr = Math.max(1, Math.sqrt(maxPx / (w * h)));
     var pw = Math.floor(w * dpr), ph = Math.floor(h * dpr);
     if (c.width !== pw || c.height !== ph) {
       c.width = pw; c.height = ph;
