@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.toliyanchik.webcad'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.toliyanchik.webcad"
+        minSdk 21
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    sourceSets {
+        main {
+            // The web app lives in the repository-level "web/" directory;
+            // it is packaged straight into the APK assets (no copy step needed).
+            assets.srcDirs = [rootProject.file('../web')]
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Signed with the standard debug key so the APK is installable as-is.
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

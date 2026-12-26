@@ -1,0 +1,137 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: WASM slicer + web tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install clang / lld (WASM toolchain)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build WASM slicer (baseline MVP -> WebView 67 compatible)
+        run: bash tools/build-wasm.sh
+
+      - name: Validate WASM feature set (no post-MVP opcodes)
+        run: node tools/check-wasm.js
+
+      - name: Run tests (slicer, CSG, app integration)
+        run: npm test
+
+      - name: Upload built web app
+        uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: web/
+          if-no-files-found: error
+
+  pages:
+    name: Deploy web demo (GitHub Pages)
+    needs: web
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download built web app
+        uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  android:
+    name: Android APK (WebView shell)
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 34 packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null
+
+      - name: Download built web app
+        uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build release APK (debug-signed, installable)
+        run: gradle -p android assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/WebCAD3D-${{ github.run_number }}.apk"
+          ls -la dist
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release with APK
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: WebCAD 3D v1.0.${{ github.run_number }}
+          body: |
+            Автоматическая сборка **WebCAD 3D**.
+
+            **Файлы:**
+            - `WebCAD3D-${{ github.run_number }}.apk` — Android-приложение (WebView-обёртка, Android 5.0+, WebView 67+)
+            - Веб-версия (GitHub Pages): https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+
+            **Что внутри:** браузерный 3D CAD (примитивы, эскизы с выдавливанием, тела вращения, булевы операции CSG, импорт/экспорт STL/OBJ, проекты JSON) и WASM-слайсер, собирающий G-code для Marlin с предпросмотром слоёв.
+
+            Сборка выполняется автоматически через GitHub Actions: `wasm/slicer.c` → baseline WebAssembly (MVP) → APK.
+          files: dist/*.apk
+          fail_on_unmatched_files: true

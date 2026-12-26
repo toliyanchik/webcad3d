@@ -1,0 +1,128 @@
+# WebCAD 3D
+
+[![Build](https://github.com/toliyanchik/webcad3d/actions/workflows/build.yml/badge.svg)](https://github.com/toliyanchik/webcad3d/actions/workflows/build.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+Браузерная 3D CAD-программа с собственным **WASM-слайсером** для 3D-печати.
+Работает в обычном браузере, на GitHub Pages и в **Android WebView** (включая старые
+версии — **WebView 67 / Chrome 67**), куда собирается автоматически через GitHub Actions.
+
+- 🌐 Веб-версия: **https://toliyanchik.github.io/webcad3d/**
+- 📦 APK для Android: раздел **Releases** (каждая сборка публикует `WebCAD3D-<N>.apk`)
+- 📄 Лицензия: **MIT**
+
+## Возможности
+
+### CAD
+- **Примитивы:** бокс, цилиндр, конус, сфера, тор.
+- **Эскиз → выдавливание:** прямоугольник, круг, многоугольник, звезда (с настройкой размеров и высоты).
+- **Тела вращения:** бочка, ваза, купол, катушка.
+- **Булевы операции CSG:** объединение, вычитание (A − B), пересечение (BSP-алгоритм).
+- **Свойства объектов:** позиция (X/Y/Z), поворот (X/Y/Z), масштаб (X/Y/Z), имя,
+  «Применить» (запекание трансформаций), «На стол» (сброс на Z=0 и центрирование), дублирование.
+- **Выбор:** клик по объекту в 3D (ray-cast по треугольникам) или в списке; Ctrl/Shift + клик — добавить/убрать.
+- **Отмена/повтор** (до 60 шагов), автосохранение сцены в `localStorage`.
+- **Файлы:** импорт STL (бинарный и ASCII), экспорт STL (binary), OBJ, проект в JSON.
+- **3D-вид:** WebGL 1 (без расширений), орбита/панорама/зум мышью и тачем,
+  изометрический/сверху/спереди/справа, «Вписать», сетка 220×220 мм, оси, рёбра, заливка.
+
+### Слайсер (WASM)
+Написан на C без libc (`wasm/slicer.c`, ~700 строк), компилируется в **baseline WebAssembly (MVP)**
+и встроен в приложение в base64 — поэтому работает даже с `file://` в Android WebView.
+
+- Нарезка меша на слои (half-open правило, устойчиво к вершинам на плоскости).
+- Сшивание сегментов в замкнутые контуры, внутренние отступы для периметров (miter-offset).
+- Заполнение: линейный scanline-алгоритм с чётностью (even-odd) под 45°/−45°, чередование слоёв.
+- Слои крышки/дна (skin), настраиваемое заполнение 0–100 %.
+- G-code для Marlin: `G21/G90/M82`, `G28`, `M104/M109`, `M140/M190`, `G92 E0`, ретракции,
+  ограничение потока по диаметру прутка, комментарии `;LAYER:` / `;TYPE:`.
+- Расчёт длины/массы прутка и оценки времени печати.
+- **Предпросмотр траекторий** в 3D с ползунком слоёв и анимацией «Проиграть»,
+  цвета: стенки, крышка, заполнение.
+- Модель автоматически центрируется на столе 220×220 мм и опускается на Z=0.
+
+Ограничения слайсера: без поддержек (overhangs), один экструдер, стол 220×220 мм,
+до 200 000 треугольников за нарезку, без определения верхних слоёв (крышка — заданное число первых и последних слоёв).
+
+## Управление
+
+| Действие | Мышь | Тач |
+|---|---|---|
+| Вращение | ЛКМ | один палец |
+| Панорама | ПКМ / Shift+ЛКМ | два пальца |
+| Масштаб | колесо | щипок |
+| Выбор объекта | клик | тап |
+| Добавить к выбору | Ctrl/Shift+клик | — |
+
+Горячие клавиши: `Delete`/`Backspace` — удалить, `Ctrl+Z` / `Ctrl+Y` — отмена/повтор, `Esc` — снять выбор/закрыть.
+
+## Совместимость с WebView 67 (Chrome 67)
+
+| Область | Решение |
+|---|---|
+| JavaScript | только ES5-синтаксис (`var`, `function`), без `?.`, `??`, `??=`, optional chaining, `let/const`, шаблонных строк, `.flat()`, `Object.fromEntries` и т.п. |
+| WASM | `clang --target=wasm32 -mcpu=mvp`; в CI проверяется `wasm-validate` с отключёнными post-MVP фичами (bulk-memory, sign-ext, sat-float-to-int, mutable-globals, multi-value, reference-types, SIMD) |
+| Загрузка WASM | base64 в `js/slicer_wasm.js` → `WebAssembly.instantiate` (не требует `fetch` на `file://`) |
+| Графика | WebGL 1, GLSL ES 1.00, без расширений и WebGL2 |
+| CSS | без `gap` у flexbox, `inset`, `clamp()`, `aspect-ratio`, `:is()`, `env()`; CSS-переменные (Chrome 49+) |
+| Скрипты | классические `<script>`, без ES-модулей и сборщиков |
+| Скачивание файлов | в браузере — Blob + `<a download>`; в Android — JS-мост `window.AndroidCAD.saveFile()` (MediaStore на API 29+, папка приложения на старых) |
+| Импорт файлов | `<input type="file">` + `WebChromeClient.onShowFileChooser` в Android |
+| Android | `minSdk 21`, `targetSdk 34`, без AndroidX, тема `Theme.Material`, кнопка «Назад» уходит в JS (`CAD.app.handleBack()`) |
+| APK | собирается в GitHub Actions (JDK 17, Gradle 8.9, AGP 8.5.2), подписан debug-ключом — устанавливается сразу |
+
+## Структура репозитория
+
+```
+web/                 статическое веб-приложение (GitHub Pages)
+  index.html
+  css/app.css
+  js/math.js         vec3/mat4
+  js/mesh.js         примитивы, extrude, revolve, рёбра, трансформации
+  js/csg.js          булевы операции (BSP)
+  js/stl.js          STL/OBJ импорт-экспорт
+  js/renderer.js     WebGL 1 рендерер + ray-cast выбор
+  js/slicer.js       обёртка над WASM + парсер G-code/превью
+  js/slicer_wasm.js  сгенерированный base64 WASM
+  js/app.js          UI, сцена, история, слайсер, файлы
+  slicer.wasm        собранный WASM-слайсер
+wasm/slicer.c        исходник слайсера (freestanding C)
+tools/build-wasm.sh  сборка WASM + встраивание base64
+tools/embed-wasm.js  генерация web/js/slicer_wasm.js
+tools/check-wasm.js  проверка, что WASM остаётся MVP (WebView 67)
+tools/make-icons.py  генерация иконок Android
+tests/               node-тесты: slicer.test.js, csg.test.js, app.test.js (JSDOM)
+android/             Android-проект (WebView-обёртка, assets берутся из web/)
+.github/workflows/build.yml  CI: WASM → тесты → Pages → APK → Release
+```
+
+## Локальная сборка
+
+Требуется: Node.js, clang с поддержкой `wasm32` (и `wasm-ld`), для APK — JDK 17 + Android SDK.
+
+```bash
+npm install                 # wabt (валидация), jsdom (тесты)
+bash tools/build-wasm.sh    # собрать web/slicer.wasm и встроить base64
+node tools/check-wasm.js    # проверить baseline WebAssembly
+npm test                    # тесты слайсера, CSG и UI (JSDOM)
+python3 tools/make-icons.py # (опционально) перегенерировать иконки
+
+# Android APK (локально, при наличии Android SDK):
+gradle -p android assembleRelease
+```
+
+Запуск веб-версии локально: открыть `web/index.html` или раздать каталог (`python3 -m http.server -d web`).
+
+## CI/CD (GitHub Actions)
+
+Workflow `.github/workflows/build.yml` на каждый push в `main` и PR:
+
+1. **web** — ставит clang/lld, собирает `wasm/slicer.c` → `web/slicer.wasm` (MVP),
+   валидирует фичи WASM, запускает тесты, публикует `web/` как артефакт.
+2. **pages** — выкладывает `web/` на GitHub Pages (только `main`).
+3. **android** — ставит JDK 17 и Android SDK 34, собирает `app-release.apk` через Gradle,
+   загружает APK в артефакты и создаёт GitHub Release `v1.0.<run_number>` с APK.
+
+## Лицензия
+
+[MIT](LICENSE) © 2026 toliyanchik

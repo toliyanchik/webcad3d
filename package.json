@@ -1,0 +1,21 @@
+{
+  "name": "webcad3d",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Browser 3D CAD with a WASM slicer (WebView 67 compatible)",
+  "license": "MIT",
+  "scripts": {
+    "build": "bash tools/build-wasm.sh",
+    "build:wasm": "bash tools/build-wasm.sh",
+    "check:wasm": "node tools/check-wasm.js",
+    "test:slicer": "node tests/slicer.test.js",
+    "test:csg": "node tests/csg.test.js",
+    "test:app": "node tests/app.test.js",
+    "test": "node tests/slicer.test.js && node tests/csg.test.js && node tests/app.test.js",
+    "icons": "python3 tools/make-icons.py"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0",
+    "wabt": "^1.0.39"
+  }
+}

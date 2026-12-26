@@ -1,0 +1,1381 @@
+/*
+ * WebCAD 3D — application: scene management, UI, undo/redo, booleans,
+ * STL/OBJ/project IO, slicer integration, G-code layer preview.
+ * ES5-compatible (no arrow functions / let / template literals / optional chaining)
+ * so it runs in Chrome/Android WebView 67.
+ */
+(function (global) {
+  'use strict';
+  var CAD = global.CAD = global.CAD || {};
+  var M4 = CAD.M4, V3 = CAD.V3;
+
+  var PALETTE = [
+    [0.45, 0.62, 0.82], [0.47, 0.74, 0.55], [0.86, 0.62, 0.36],
+    [0.66, 0.53, 0.86], [0.37, 0.76, 0.76], [0.84, 0.49, 0.56],
+    [0.74, 0.72, 0.46], [0.55, 0.66, 0.75]
+  ];
+  var AUTOSAVE_KEY = 'webcad3d_autosave_v1';
+
+  function $(id) { return document.getElementById(id); }
+  function on(el, ev, fn, opt) { if (el) el.addEventListener(ev, fn, opt || false); }
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function readNum(id, def) {
+    var el = $(id);
+    if (!el) return def;
+    var v = parseFloat(String(el.value).replace(',', '.'));
+    return isFinite(v) ? v : def;
+  }
+  function formatTime(s) {
+    s = Math.round(s);
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+    return (h > 0 ? h + ' ч ' : '') + m + ' мин ' + (ss < 10 ? '0' : '') + ss + ' с';
+  }
+  function fmtBytes(n) {
+    if (n > 1048576) return (n / 1048576).toFixed(1) + ' МБ';
+    return (n / 1024).toFixed(0) + ' КБ';
+  }
+
+  var App = {
+    objects: [], selected: [], nextId: 1,
+    undoStack: [], redoStack: [],
+    renderer: null, canvas: null,
+    wasmReady: false, wasmError: null,
+    previewData: null, previewLayer: 0, previewOn: false, previewPlaying: false, playTimer: null,
+    gcode: null, sliceInfo: null,
+    fileMode: null,
+    _renderQueued: false,
+    _pendingSnap: null,
+    _toastTimer: null
+  };
+  CAD.app = App;
+
+  /* ================= scene basics ================= */
+
+  function updateMatrix(ob) {
+    ob.matrix = M4.fromTRS(ob.pos, ob.rot, ob.scale);
+    ob.ver = (ob.ver || 0) + 1;
+  }
+
+  function uniqueName(base) {
+    var names = {}, i;
+    for (i = 0; i < App.objects.length; i++) names[App.objects[i].name] = true;
+    if (!names[base]) return base;
+    var n = 2;
+    while (names[base + ' ' + n]) n++;
+    return base + ' ' + n;
+  }
+
+  function addObject(name, mesh, opts) {
+    opts = opts || {};
+    var idx = App.nextId++;
+    var ob = {
+      id: idx,
+      name: opts.rawName ? name : uniqueName(name),
+      mesh: mesh,
+      pos: (opts.pos || [0, 0, 0]).slice(),
+      rot: (opts.rot || [0, 0, 0]).slice(),
+      scale: (opts.scale || [1, 1, 1]).slice(),
+      color: (opts.color || PALETTE[idx % PALETTE.length]).slice(),
+      visible: opts.visible !== false,
+      selected: false
+    };
+    updateMatrix(ob);
+    App.objects.push(ob);
+    return ob;
+  }
+
+  function cloneObject(ob) {
+    return {
+      id: ob.id, name: ob.name, mesh: ob.mesh,
+      pos: ob.pos.slice(), rot: ob.rot.slice(), scale: ob.scale.slice(),
+      color: ob.color.slice(), visible: ob.visible, selected: ob.selected,
+      matrix: ob.matrix.slice(), ver: ob.ver
+    };
+  }
+
+  function captureState() {
+    var objs = [], i;
+    for (i = 0; i < App.objects.length; i++) objs.push(cloneObject(App.objects[i]));
+    return { objects: objs, selected: App.selected.slice(), nextId: App.nextId };
+  }
+
+  function snapshot() {
+    App.undoStack.push(captureState());
+    if (App.undoStack.length > 60) App.undoStack.shift();
+    App.redoStack = [];
+    updateHistoryButtons();
+  }
+  function pushPendingSnapshot() {
+    if (App._pendingSnap) {
+      App.undoStack.push(App._pendingSnap);
+      if (App.undoStack.length > 60) App.undoStack.shift();
+      App.redoStack = [];
+      App._pendingSnap = null;
+      updateHistoryButtons();
+    }
+  }
+
+  function restoreState(s) {
+    var objs = [], i;
+    for (i = 0; i < s.objects.length; i++) objs.push(cloneObject(s.objects[i]));
+    App.objects = objs;
+    App.selected = s.selected.slice();
+    App.nextId = s.nextId;
+    App.syncSelection();
+    refreshUI();
+    requestRender();
+  }
+
+  function updateHistoryButtons() {
+    var u = $('btn-undo'), r = $('btn-redo');
+    if (u) u.disabled = App.undoStack.length === 0;
+    if (r) r.disabled = App.redoStack.length === 0;
+  }
+
+  App.undo = function () {
+    if (!App.undoStack.length) return;
+    App.redoStack.push(captureState());
+    restoreState(App.undoStack.pop());
+    invalidateSlice();
+    autosave();
+    updateHistoryButtons();
+    setStatus('Отменено');
+  };
+  App.redo = function () {
+    if (!App.redoStack.length) return;
+    App.undoStack.push(captureState());
+    restoreState(App.redoStack.pop());
+    invalidateSlice();
+    autosave();
+    updateHistoryButtons();
+    setStatus('Повторено');
+  };
+
+  /* ================= selection ================= */
+
+  App.syncSelection = function () {
+    var set = {}, i;
+    for (i = 0; i < App.selected.length; i++) set[App.selected[i]] = true;
+    for (i = 0; i < App.objects.length; i++) App.objects[i].selected = !!set[App.objects[i].id];
+  };
+
+  function getSelectedObjects() {
+    var out = [], i, j;
+    for (i = 0; i < App.selected.length; i++) {
+      for (j = 0; j < App.objects.length; j++) {
+        if (App.objects[j].id === App.selected[i]) { out.push(App.objects[j]); break; }
+      }
+    }
+    return out;
+  }
+
+  App.selectOnly = function (id) {
+    App.selected = (id === null || id === undefined) ? [] : [id];
+    App.syncSelection();
+    refreshObjectList();
+    refreshProps();
+    requestRender();
+  };
+
+  App.toggleSelect = function (id) {
+    var i = App.selected.indexOf(id);
+    if (i >= 0) App.selected.splice(i, 1); else App.selected.push(id);
+    App.syncSelection();
+    refreshObjectList();
+    refreshProps();
+    requestRender();
+  };
+
+  /* ================= status / toast ================= */
+
+  function setStatus(msg) {
+    var el = $('status-text');
+    if (el) el.textContent = msg;
+  }
+  function toast(msg) {
+    var el = $('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.className = '';
+    if (App._toastTimer) clearTimeout(App._toastTimer);
+    App._toastTimer = setTimeout(function () { el.className = 'hidden'; }, 2800);
+  }
+
+  /* ================= commit / slice invalidation ================= */
+
+  function invalidateSlice() {
+    if (!App.gcode && !App.previewData) return;
+    stopPlay();
+    App.gcode = null;
+    App.previewData = null;
+    App.previewOn = false;
+    App.sliceInfo = null;
+    var chk = $('chk-preview'); if (chk) chk.checked = false;
+    var sl = $('prev-layer'); if (sl) { sl.value = 0; sl.max = 0; sl.disabled = true; }
+    var pl = $('btn-play'); if (pl) pl.disabled = true;
+    var dl = $('btn-download'); if (dl) dl.disabled = true;
+    var res = $('slice-result'); if (res) { res.className = 'result'; res.innerHTML = 'Модель изменена — нарежьте G-code заново.'; }
+    updatePreviewLabel();
+    updatePlayButton();
+    if (App.renderer) App.renderer.setPreview(null, 0);
+  }
+
+  function updateInfo() {
+    var tris = 0, i;
+    for (i = 0; i < App.objects.length; i++) if (App.objects[i].visible) tris += App.objects[i].mesh.count / 3;
+    setStatus('Объектов: ' + App.objects.length + ' · треугольников: ' + tris);
+  }
+
+  function afterSceneChange(refreshLists) {
+    if (refreshLists !== false) refreshObjectList();
+    refreshProps();
+    updateInfo();
+    autosave();
+    requestRender();
+  }
+
+  function commit() {
+    invalidateSlice();
+    afterSceneChange(true);
+    updateHistoryButtons();
+  }
+
+  /* ================= serialization ================= */
+
+  function roundArr(arr, dec) {
+    var m = Math.pow(10, dec), out = new Array(arr.length), i;
+    for (i = 0; i < arr.length; i++) out[i] = Math.round(arr[i] * m) / m;
+    return out;
+  }
+
+  function serializeProject(decimals) {
+    var objs = [], i;
+    for (i = 0; i < App.objects.length; i++) {
+      var ob = App.objects[i];
+      objs.push({
+        name: ob.name,
+        pos: ob.pos, rot: ob.rot, scale: ob.scale,
+        color: ob.color, visible: ob.visible,
+        mesh: {
+          pos: roundArr(ob.mesh.pos, decimals),
+          norm: roundArr(ob.mesh.norm, Math.min(decimals, 3))
+        }
+      });
+    }
+    return { v: 1, app: 'WebCAD 3D', objects: objs };
+  }
+
+  function applyProject(data) {
+    if (!data || !data.objects) throw new Error('Некорректный формат проекта');
+    var objs = [], i;
+    for (i = 0; i < data.objects.length; i++) {
+      var o = data.objects[i];
+      if (!o.mesh || !o.mesh.pos || !o.mesh.norm) throw new Error('Повреждённая геометрия объекта');
+      if (o.mesh.pos.length % 9 !== 0 || o.mesh.pos.length !== o.mesh.norm.length) {
+        throw new Error('Некорректная сетка в проекте');
+      }
+      var mesh = CAD.mesh.makeMesh(new Float32Array(o.mesh.pos), new Float32Array(o.mesh.norm));
+      var ob = {
+        id: i + 1,
+        name: o.name || ('Объект ' + (i + 1)),
+        mesh: mesh,
+        pos: (o.pos && o.pos.length === 3 ? o.pos : [0, 0, 0]).slice(),
+        rot: (o.rot && o.rot.length === 3 ? o.rot : [0, 0, 0]).slice(),
+        scale: (o.scale && o.scale.length === 3 ? o.scale : [1, 1, 1]).slice(),
+        color: (o.color && o.color.length === 3 ? o.color : PALETTE[i % PALETTE.length]).slice(),
+        visible: o.visible !== false,
+        selected: false
+      };
+      updateMatrix(ob);
+      objs.push(ob);
+    }
+    App.objects = objs;
+    App.nextId = objs.length + 1;
+    App.selected = [];
+    App.undoStack = [];
+    App.redoStack = [];
+    App.syncSelection();
+    invalidateSlice();
+    updateHistoryButtons();
+  }
+
+  function autosave() {
+    try {
+      var tris = 0, i;
+      for (i = 0; i < App.objects.length; i++) tris += App.objects[i].mesh.count / 3;
+      if (tris > 40000) return; /* too big for localStorage */
+      var s = JSON.stringify(serializeProject(3));
+      if (s.length > 4000000) return;
+      global.localStorage.setItem(AUTOSAVE_KEY, s);
+    } catch (e) { /* storage unavailable / quota */ }
+  }
+
+  function loadStoredProject() {
+    try {
+      var raw = global.localStorage.getItem(AUTOSAVE_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch (e) { return null; }
+  }
+
+  /* ================= file IO ================= */
+
+  function utf8Encode(str) {
+    if (typeof global.TextEncoder !== 'undefined') return new global.TextEncoder().encode(str);
+    var esc = encodeURIComponent(str), out = [];
+    for (var i = 0; i < esc.length; i++) {
+      if (esc.charAt(i) === '%') { out.push(parseInt(esc.substr(i + 1, 2), 16)); i += 2; }
+      else out.push(esc.charCodeAt(i));
+    }
+    return new Uint8Array(out);
+  }
+  function bytesToBase64(bytes) {
+    var chunks = [], chunk = 0x8000, i;
+    for (i = 0; i < bytes.length; i += chunk) {
+      chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunk)));
+    }
+    return global.btoa(chunks.join(''));
+  }
+  function toBase64(data) {
+    if (typeof data === 'string') return bytesToBase64(utf8Encode(data));
+    if (data instanceof ArrayBuffer) return bytesToBase64(new Uint8Array(data));
+    if (data && data.buffer) return bytesToBase64(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    return bytesToBase64(new Uint8Array(data));
+  }
+
+  function saveFile(name, data, mime) {
+    if (global.AndroidCAD && typeof global.AndroidCAD.saveFile === 'function') {
+      try {
+        global.AndroidCAD.saveFile(name, toBase64(data));
+      } catch (e) {
+        toast('Ошибка сохранения: ' + e.message);
+      }
+      return;
+    }
+    try {
+      var blob = new Blob([data], { type: mime || 'application/octet-stream' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () {
+        if (a.parentNode) a.parentNode.removeChild(a);
+        URL.revokeObjectURL(url);
+      }, 1500);
+      toast('Сохранено: ' + name);
+    } catch (e) {
+      toast('Не удалось сохранить файл: ' + e.message);
+    }
+  }
+
+  function visibleExportItems() {
+    var items = [], i;
+    for (i = 0; i < App.objects.length; i++) {
+      var ob = App.objects[i];
+      if (ob.visible && ob.mesh.count > 0) items.push({ mesh: ob.mesh, matrix: ob.matrix, name: ob.name });
+    }
+    return items;
+  }
+
+  function exportSTL() {
+    var items = visibleExportItems();
+    if (!items.length) { toast('Нет видимых объектов для экспорта'); return; }
+    var buf;
+    try { buf = CAD.io.exportBinarySTL(items); }
+    catch (e) { toast('Ошибка экспорта STL: ' + e.message); return; }
+    saveFile('webcad-model.stl', buf, 'model/stl');
+    setStatus('Экспорт STL: ' + fmtBytes(buf.byteLength));
+  }
+  function exportOBJ() {
+    var items = visibleExportItems();
+    if (!items.length) { toast('Нет видимых объектов для экспорта'); return; }
+    var text = CAD.io.exportOBJ(items);
+    saveFile('webcad-model.obj', text, 'text/plain');
+    setStatus('Экспорт OBJ: ' + fmtBytes(text.length));
+  }
+
+  function importSTLBuffer(buffer, filename) {
+    var mesh;
+    try { mesh = CAD.io.importSTL(buffer); }
+    catch (e) { toast('Ошибка импорта STL: ' + (e && e.message ? e.message : e)); return; }
+    if (!mesh || !mesh.count) { toast('STL не содержит треугольников'); return; }
+    var b = mesh.bbox;
+    var dx = -((b[0] + b[3]) / 2), dy = -((b[1] + b[4]) / 2), dz = -b[2];
+    mesh = CAD.mesh.transform(mesh, M4.translate(dx, dy, dz));
+    snapshot();
+    var base = String(filename || 'STL').replace(/\.[^.]+$/, '').slice(0, 28) || 'Импорт';
+    var ob = addObject(base, mesh);
+    App.selected = [ob.id];
+    App.syncSelection();
+    commit();
+    fitView();
+    toast('Импортировано: ' + (mesh.count / 3) + ' треугольников');
+    if (mesh.count / 3 > 200000) toast('Модель > 200 000 треугольников — слайсер может её не принять');
+  }
+
+  function readFile(file, mode) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      var res = reader.result;
+      if (mode === 'stl') {
+        importSTLBuffer(res, file.name);
+      } else if (mode === 'project') {
+        try {
+          var text;
+          if (typeof global.TextDecoder !== 'undefined') text = new global.TextDecoder('utf-8').decode(new Uint8Array(res));
+          else {
+            var arr = new Uint8Array(res), s = '';
+            for (var i = 0; i < arr.length; i += 8192) s += String.fromCharCode.apply(null, arr.subarray(i, i + 8192));
+            text = s;
+          }
+          loadProject(JSON.parse(text));
+        } catch (e) {
+          toast('Ошибка загрузки проекта: ' + (e && e.message ? e.message : e));
+        }
+      }
+    };
+    reader.onerror = function () { toast('Не удалось прочитать файл'); };
+    reader.readAsArrayBuffer(file);
+  }
+
+  function pickFile(accept, mode) {
+    var inp = $('file-input');
+    App.fileMode = mode;
+    inp.value = '';
+    inp.accept = accept;
+    inp.click();
+  }
+
+  function loadProject(data) {
+    snapshot();
+    applyProject(data);
+    fitView();
+    autosave();
+    refreshUI();
+    toast('Проект загружен');
+    setStatus('Проект загружен: объектов ' + App.objects.length);
+  }
+
+  App.saveProject = function () {
+    var data = serializeProject(4);
+    saveFile('webcad-project.json', JSON.stringify(data), 'application/json');
+  };
+
+  /* ================= geometry operations ================= */
+
+  function computeWorldBBox() {
+    var b = [1e30, 1e30, 1e30, -1e30, -1e30, -1e30];
+    var any = false, i, c;
+    for (i = 0; i < App.objects.length; i++) {
+      var ob = App.objects[i];
+      if (!ob.visible || !ob.mesh.count) continue;
+      any = true;
+      var lb = ob.mesh.bbox;
+      for (c = 0; c < 8; c++) {
+        var p = M4.transformPoint(ob.matrix, [
+          (c & 1) ? lb[3] : lb[0],
+          (c & 2) ? lb[4] : lb[1],
+          (c & 4) ? lb[5] : lb[2]
+        ]);
+        for (var k = 0; k < 3; k++) {
+          if (p[k] < b[k]) b[k] = p[k];
+          if (p[k] > b[k + 3]) b[k + 3] = p[k];
+        }
+      }
+    }
+    return any ? b : null;
+  }
+
+  function fitView() {
+    if (!App.renderer) return;
+    var b = computeWorldBBox();
+    App.renderer.fit(b || [-20, -20, 0, 20, 20, 20]);
+    requestRender();
+  }
+
+  function createPrimitive(type) {
+    var mesh, name;
+    if (type === 'box') { mesh = CAD.mesh.box(30, 30, 20); name = 'Бокс'; }
+    else if (type === 'cylinder') { mesh = CAD.mesh.cylinder(10, 20, 48); name = 'Цилиндр'; }
+    else if (type === 'cone') { mesh = CAD.mesh.cone(10, 3, 20, 48); name = 'Конус'; }
+    else if (type === 'sphere') { mesh = CAD.mesh.sphere(10, 40, 24); name = 'Сфера'; }
+    else if (type === 'torus') { mesh = CAD.mesh.torus(12, 4, 48, 20); name = 'Тор'; }
+    else return;
+    var wasEmpty = App.objects.length === 0;
+    snapshot();
+    var ob = addObject(name, mesh);
+    App.selected = [ob.id];
+    App.syncSelection();
+    commit();
+    if (wasEmpty) fitView();
+  }
+
+  function createSketch() {
+    var shape = $('sk-shape').value;
+    var a = clamp(readNum('sk-a', 30), 0.2, 500);
+    var b = clamp(readNum('sk-b', 20), 0.2, 500);
+    var h = clamp(readNum('sk-h', 10), 0.2, 500);
+    var n = Math.round(clamp(readNum('sk-n', 6), 3, 96));
+    var poly;
+    if (shape === 'rect') poly = CAD.mesh.shapes.rect(a, b);
+    else if (shape === 'circle') poly = CAD.mesh.shapes.circle(a / 2, Math.max(16, Math.min(96, Math.round(a * 2))));
+    else if (shape === 'ngon') poly = CAD.mesh.shapes.ngon(a / 2, 0, n);
+    else poly = CAD.mesh.shapes.star(a / 2, b / 2, n);
+    var mesh = CAD.mesh.extrude(poly, h);
+    if (!mesh.count) { toast('Не удалось построить эскиз'); return; }
+    snapshot();
+    var ob = addObject('Эскиз', mesh);
+    App.selected = [ob.id];
+    App.syncSelection();
+    commit();
+    fitView();
+  }
+
+  function createRevolve() {
+    var prof = $('rv-profile').value;
+    var r = clamp(readNum('rv-r', 12), 0.5, 400);
+    var h = clamp(readNum('rv-h', 30), 1, 600);
+    var p, name;
+    if (prof === 'barrel') {
+      p = [[0, 0], [r * 0.8, 0], [r, h * 0.28], [r, h * 0.72], [r * 0.8, h], [0, h]];
+      name = 'Бочка';
+    } else if (prof === 'vase') {
+      p = [[0, 0], [r * 0.55, 0], [r * 0.8, h * 0.12], [r * 0.5, h * 0.42], [r * 0.95, h * 0.7], [r * 0.85, h * 0.9], [r * 0.55, h], [0, h]];
+      name = 'Ваза';
+    } else if (prof === 'dome') {
+      p = [[0, 0], [r, 0], [r, h * 0.45], [r * 0.95, h * 0.6], [r * 0.8, h * 0.76], [r * 0.55, h * 0.9], [r * 0.25, h * 0.98], [0, h]];
+      name = 'Купол';
+    } else {
+      p = [[0, 0], [r * 0.45, 0], [r * 0.45, h * 0.12], [r, h * 0.2], [r, h * 0.8], [r * 0.45, h * 0.88], [r * 0.45, h], [0, h]];
+      name = 'Катушка';
+    }
+    var mesh = CAD.mesh.revolve(p, 48, { noCapBottom: true, noCapTop: true });
+    if (!mesh.count) { toast('Не удалось построить тело вращения'); return; }
+    snapshot();
+    var ob = addObject(name, mesh);
+    App.selected = [ob.id];
+    App.syncSelection();
+    commit();
+    fitView();
+  }
+
+  var BOOL_NAMES = { union: 'Объединение', subtract: 'Вычитание', intersect: 'Пересечение' };
+
+  function doBoolean(op) {
+    var sel = getSelectedObjects();
+    if (sel.length !== 2) {
+      toast('Выберите ровно два объекта: A (цель) и B (инструмент). Ctrl/Shift + клик.');
+      return;
+    }
+    var A = sel[0], B = sel[1];
+    setStatus('Булева операция: ' + BOOL_NAMES[op] + '…');
+    var res;
+    try {
+      res = CAD.csg.apply(op, A.mesh, A.matrix, B.mesh, B.matrix);
+    } catch (e) {
+      console.error(e);
+      toast('Ошибка булевой операции: ' + (e && e.message ? e.message : e));
+      updateInfo();
+      return;
+    }
+    if (!res.count) {
+      toast('Результат пуст — объекты не пересекаются');
+      updateInfo();
+      return;
+    }
+    snapshot();
+    A.mesh = res;
+    A.pos = [0, 0, 0];
+    A.rot = [0, 0, 0];
+    A.scale = [1, 1, 1];
+    A.ver = (A.ver || 0) + 1;
+    updateMatrix(A);
+    var newObjs = [], i;
+    for (i = 0; i < App.objects.length; i++) if (App.objects[i].id !== B.id) newObjs.push(App.objects[i]);
+    App.objects = newObjs;
+    A.name = uniqueName(BOOL_NAMES[op]);
+    App.selected = [A.id];
+    App.syncSelection();
+    commit();
+    toast(BOOL_NAMES[op] + ': ' + (res.count / 3) + ' треугольников');
+  }
+
+  function bakeSelected() {
+    var sel = getSelectedObjects();
+    if (!sel.length) { toast('Ничего не выбрано'); return; }
+    snapshot();
+    for (var i = 0; i < sel.length; i++) {
+      var ob = sel[i];
+      if (ob.pos[0] === 0 && ob.pos[1] === 0 && ob.pos[2] === 0 &&
+          ob.rot[0] === 0 && ob.rot[1] === 0 && ob.rot[2] === 0 &&
+          ob.scale[0] === 1 && ob.scale[1] === 1 && ob.scale[2] === 1) continue;
+      ob.mesh = CAD.mesh.transform(ob.mesh, ob.matrix);
+      ob.pos = [0, 0, 0];
+      ob.rot = [0, 0, 0];
+      ob.scale = [1, 1, 1];
+      updateMatrix(ob);
+    }
+    commit();
+    toast('Преобразования применены к геометрии');
+  }
+
+  function dropToBed() {
+    var sel = getSelectedObjects();
+    if (!sel.length) { toast('Ничего не выбрано'); return; }
+    snapshot();
+    for (var i = 0; i < sel.length; i++) {
+      var ob = sel[i];
+      var lb = ob.mesh.bbox;
+      var minx = 1e30, miny = 1e30, minz = 1e30, maxx = -1e30, maxy = -1e30;
+      for (var c = 0; c < 8; c++) {
+        var p = M4.transformPoint(ob.matrix, [
+          (c & 1) ? lb[3] : lb[0],
+          (c & 2) ? lb[4] : lb[1],
+          (c & 4) ? lb[5] : lb[2]
+        ]);
+        if (p[0] < minx) minx = p[0];
+        if (p[0] > maxx) maxx = p[0];
+        if (p[1] < miny) miny = p[1];
+        if (p[1] > maxy) maxy = p[1];
+        if (p[2] < minz) minz = p[2];
+      }
+      ob.pos[0] += -((minx + maxx) / 2);
+      ob.pos[1] += -((miny + maxy) / 2);
+      ob.pos[2] += -minz;
+      updateMatrix(ob);
+    }
+    commit();
+    toast('Опущено на стол и центрировано');
+  }
+
+  function duplicateSelected() {
+    var sel = getSelectedObjects();
+    if (!sel.length) { toast('Ничего не выбрано'); return; }
+    snapshot();
+    var newIds = [], i;
+    for (i = 0; i < sel.length; i++) {
+      var src = sel[i];
+      var copy = addObject(src.name + ' копия', src.mesh, {
+        pos: [src.pos[0] + 12, src.pos[1] + 12, src.pos[2]],
+        rot: src.rot, scale: src.scale, color: src.color, visible: true, rawName: true
+      });
+      copy.name = uniqueName(copy.name);
+      newIds.push(copy.id);
+    }
+    App.selected = newIds;
+    App.syncSelection();
+    commit();
+  }
+
+  function deleteSelected() {
+    var sel = getSelectedObjects();
+    if (!sel.length) return;
+    snapshot();
+    var ids = {}, i;
+    for (i = 0; i < sel.length; i++) ids[sel[i].id] = true;
+    var rest = [];
+    for (i = 0; i < App.objects.length; i++) if (!ids[App.objects[i].id]) rest.push(App.objects[i]);
+    App.objects = rest;
+    App.selected = [];
+    App.syncSelection();
+    commit();
+    toast('Удалено объектов: ' + sel.length);
+  }
+
+  function clearScene() {
+    if (!App.objects.length) return;
+    if (global.confirm && !global.confirm('Очистить сцену? Это действие можно отменить.')) return;
+    snapshot();
+    App.objects = [];
+    App.selected = [];
+    App.syncSelection();
+    commit();
+    toast('Сцена очищена');
+  }
+
+  /* ================= properties UI ================= */
+
+  function refreshObjectList() {
+    var list = $('object-list');
+    if (!list) return;
+    list.innerHTML = '';
+    var empty = $('object-empty');
+    if (empty) empty.className = App.objects.length ? 'hint hidden' : 'hint';
+    for (var i = 0; i < App.objects.length; i++) {
+      (function (ob) {
+        var row = document.createElement('div');
+        row.className = 'obj-row' + (App.selected.indexOf(ob.id) >= 0 ? ' sel' : '');
+        var sw = document.createElement('span');
+        sw.className = 'obj-swatch';
+        sw.style.background = 'rgb(' + Math.round(ob.color[0] * 255) + ',' + Math.round(ob.color[1] * 255) + ',' + Math.round(ob.color[2] * 255) + ')';
+        var nm = document.createElement('span');
+        nm.className = 'obj-name';
+        nm.textContent = ob.name;
+        var eye = document.createElement('button');
+        eye.className = 'obj-btn' + (ob.visible ? '' : ' off');
+        eye.textContent = ob.visible ? '●' : '○';
+        eye.title = 'Показать / скрыть';
+        var del = document.createElement('button');
+        del.className = 'obj-btn';
+        del.textContent = '×';
+        del.title = 'Удалить';
+        row.appendChild(sw); row.appendChild(nm); row.appendChild(eye); row.appendChild(del);
+        on(row, 'click', function (e) {
+          if (e.target === eye || e.target === del) return;
+          if (e.ctrlKey || e.metaKey || e.shiftKey) App.toggleSelect(ob.id);
+          else App.selectOnly(ob.id);
+        });
+        on(eye, 'click', function (e) {
+          e.stopPropagation();
+          snapshot();
+          ob.visible = !ob.visible;
+          commit();
+        });
+        on(del, 'click', function (e) {
+          e.stopPropagation();
+          snapshot();
+          var rest = [], j;
+          for (j = 0; j < App.objects.length; j++) if (App.objects[j].id !== ob.id) rest.push(App.objects[j]);
+          App.objects = rest;
+          App.selected = App.selected.filter(function (id) { return id !== ob.id; });
+          App.syncSelection();
+          commit();
+        });
+        list.appendChild(row);
+      })(App.objects[i]);
+    }
+  }
+
+  function refreshProps() {
+    var sel = getSelectedObjects();
+    var empty = $('props-empty'), inner = $('props-inner');
+    if (sel.length !== 1) {
+      inner.className = 'hidden';
+      empty.className = 'hint';
+      empty.textContent = sel.length > 1 ? ('Выбрано объектов: ' + sel.length + '. Для свойств выберите один.') : 'Ничего не выбрано.';
+      return;
+    }
+    var ob = sel[0];
+    empty.className = 'hint hidden';
+    inner.className = '';
+    $('pr-name').value = ob.name;
+    $('pr-x').value = +ob.pos[0].toFixed(3);
+    $('pr-y').value = +ob.pos[1].toFixed(3);
+    $('pr-z').value = +ob.pos[2].toFixed(3);
+    $('pr-rx').value = +ob.rot[0].toFixed(2);
+    $('pr-ry').value = +ob.rot[1].toFixed(2);
+    $('pr-rz').value = +ob.rot[2].toFixed(2);
+    $('pr-sx').value = +ob.scale[0].toFixed(3);
+    $('pr-sy').value = +ob.scale[1].toFixed(3);
+    $('pr-sz').value = +ob.scale[2].toFixed(3);
+  }
+
+  function bindPropNumber(id, apply) {
+    var el = $(id);
+    on(el, 'focus', function () {
+      if (getSelectedObjects().length === 1) App._pendingSnap = captureState();
+    });
+    on(el, 'input', function () {
+      var sel = getSelectedObjects();
+      if (sel.length !== 1) return;
+      var v = parseFloat(String(el.value).replace(',', '.'));
+      if (!isFinite(v)) return;
+      apply(sel[0], v);
+      updateMatrix(sel[0]);
+      requestRender();
+    });
+    on(el, 'change', function () {
+      var sel = getSelectedObjects();
+      if (sel.length !== 1) { App._pendingSnap = null; return; }
+      var v = parseFloat(String(el.value).replace(',', '.'));
+      if (isFinite(v)) apply(sel[0], v);
+      updateMatrix(sel[0]);
+      pushPendingSnapshot();
+      invalidateSlice();
+      afterSceneChange(true);
+    });
+  }
+
+  /* ================= UI bindings ================= */
+
+  function isMobile() { return (global.innerWidth || 9999) <= 900; }
+
+  function closeDrawers() {
+    document.body.classList.remove('left-open');
+    document.body.classList.remove('right-open');
+  }
+
+  function bindUI() {
+    var i, els;
+    /* topbar */
+    on($('btn-toggle-left'), 'click', function () {
+      if (isMobile()) {
+        var open = document.body.classList.contains('left-open');
+        document.body.classList.remove('right-open');
+        if (open) document.body.classList.remove('left-open'); else document.body.classList.add('left-open');
+      } else {
+        document.body.classList.toggle('hide-left');
+      }
+      setTimeout(requestRender, 230);
+    });
+    on($('btn-toggle-right'), 'click', function () {
+      if (isMobile()) {
+        var open = document.body.classList.contains('right-open');
+        document.body.classList.remove('left-open');
+        if (open) document.body.classList.remove('right-open'); else document.body.classList.add('right-open');
+      } else {
+        document.body.classList.toggle('hide-right');
+      }
+      setTimeout(requestRender, 230);
+    });
+    on($('btn-undo'), 'click', App.undo);
+    on($('btn-redo'), 'click', App.redo);
+
+    /* help modal */
+    on($('btn-help'), 'click', function () { $('help-modal').className = 'modal'; });
+    on($('btn-help-close'), 'click', function () { $('help-modal').className = 'modal hidden'; });
+    on($('help-modal'), 'click', function (e) {
+      if (e.target === $('help-modal')) $('help-modal').className = 'modal hidden';
+    });
+
+    /* primitives */
+    els = document.querySelectorAll('[data-prim]');
+    for (i = 0; i < els.length; i++) {
+      on(els[i], 'click', function () { createPrimitive(this.getAttribute('data-prim')); });
+    }
+    on($('btn-sketch'), 'click', createSketch);
+    on($('btn-revolve'), 'click', createRevolve);
+
+    /* booleans */
+    els = document.querySelectorAll('[data-bool]');
+    for (i = 0; i < els.length; i++) {
+      on(els[i], 'click', function () { doBoolean(this.getAttribute('data-bool')); });
+    }
+
+    /* properties */
+    bindPropNumber('pr-x', function (ob, v) { ob.pos[0] = v; });
+    bindPropNumber('pr-y', function (ob, v) { ob.pos[1] = v; });
+    bindPropNumber('pr-z', function (ob, v) { ob.pos[2] = v; });
+    bindPropNumber('pr-rx', function (ob, v) { ob.rot[0] = v; });
+    bindPropNumber('pr-ry', function (ob, v) { ob.rot[1] = v; });
+    bindPropNumber('pr-rz', function (ob, v) { ob.rot[2] = v; });
+    bindPropNumber('pr-sx', function (ob, v) { ob.scale[0] = Math.abs(v) < 1e-4 ? 1e-4 : v; });
+    bindPropNumber('pr-sy', function (ob, v) { ob.scale[1] = Math.abs(v) < 1e-4 ? 1e-4 : v; });
+    bindPropNumber('pr-sz', function (ob, v) { ob.scale[2] = Math.abs(v) < 1e-4 ? 1e-4 : v; });
+    on($('pr-name'), 'focus', function () {
+      if (getSelectedObjects().length === 1) App._pendingSnap = captureState();
+    });
+    on($('pr-name'), 'input', function () {
+      var sel = getSelectedObjects();
+      if (sel.length !== 1) return;
+      sel[0].name = this.value || 'Без имени';
+      refreshObjectList();
+      requestRender();
+    });
+    on($('pr-name'), 'change', function () {
+      pushPendingSnapshot();
+      invalidateSlice();
+      afterSceneChange(true);
+    });
+
+    on($('btn-bake'), 'click', bakeSelected);
+    on($('btn-bed'), 'click', dropToBed);
+    on($('btn-dup'), 'click', duplicateSelected);
+    on($('btn-del'), 'click', deleteSelected);
+
+    /* file section */
+    on($('btn-import'), 'click', function () { pickFile('.stl,model/stl', 'stl'); });
+    on($('btn-open-proj'), 'click', function () { pickFile('.json,application/json', 'project'); });
+    on($('btn-export-stl'), 'click', exportSTL);
+    on($('btn-export-obj'), 'click', exportOBJ);
+    on($('btn-save-proj'), 'click', App.saveProject);
+    on($('btn-clear'), 'click', clearScene);
+    on($('file-input'), 'change', function (e) {
+      var f = e.target.files && e.target.files[0];
+      if (!f) return;
+      readFile(f, App.fileMode || 'stl');
+    });
+
+    /* view bar */
+    els = document.querySelectorAll('[data-view]');
+    for (i = 0; i < els.length; i++) {
+      on(els[i], 'click', function () {
+        App.renderer.setView(this.getAttribute('data-view'));
+        requestRender();
+      });
+    }
+    on($('btn-fit'), 'click', fitView);
+    on($('btn-grid'), 'click', function () {
+      App.renderer.showGrid = !App.renderer.showGrid;
+      this.className = 'btn small' + (App.renderer.showGrid ? ' active' : '');
+      requestRender();
+    });
+    on($('btn-edges'), 'click', function () {
+      App.renderer.showEdges = !App.renderer.showEdges;
+      this.className = 'btn small' + (App.renderer.showEdges ? ' active' : '');
+      requestRender();
+    });
+
+    /* slicer */
+    on($('btn-slice'), 'click', doSlice);
+    on($('chk-preview'), 'change', function () {
+      App.previewOn = this.checked && !!App.previewData;
+      if (this.checked && !App.previewData) {
+        this.checked = false;
+        toast('Сначала нарежьте G-code');
+        return;
+      }
+      if (App.previewData) App.renderer.setPreview(App.previewData, App.previewLayer);
+      requestRender();
+    });
+    on($('prev-layer'), 'input', function () {
+      if (!App.previewData) return;
+      App.previewLayer = parseInt(this.value, 10) || 0;
+      App.renderer.setPreview(App.previewData, App.previewLayer);
+      updatePreviewLabel();
+      requestRender();
+    });
+    on($('prev-layer'), 'change', function () {
+      if (!App.previewData) return;
+      App.previewLayer = parseInt(this.value, 10) || 0;
+      updatePreviewLabel();
+    });
+    on($('btn-play'), 'click', togglePlay);
+    on($('btn-download'), 'click', function () {
+      if (!App.gcode) { toast('Нет G-code — сначала нарежьте модель'); return; }
+      var d = new Date();
+      var stamp = d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2) + '_' +
+        ('0' + d.getHours()).slice(-2) + ('0' + d.getMinutes()).slice(-2);
+      saveFile('webcad_' + stamp + '.gcode', App.gcode, 'text/plain');
+      setStatus('G-code сохранён (' + fmtBytes(App.gcode.length) + ')');
+    });
+
+    updateHistoryButtons();
+  }
+
+  /* ================= slicing ================= */
+
+  function setSlicerStatus(msg, cls) {
+    var el = $('slicer-status');
+    if (!el) return;
+    el.textContent = msg;
+    el.className = 'status-line' + (cls ? ' ' + cls : '');
+  }
+
+  function readSliceParams() {
+    return {
+      layerHeight: clamp(readNum('sl-layer', 0.2), 0.05, 0.8),
+      walls: Math.round(clamp(readNum('sl-walls', 2), 0, 10)),
+      infill: clamp(readNum('sl-infill', 20), 0, 100) / 100,
+      nozzle: clamp(readNum('sl-nozzle', 0.4), 0.15, 1.2),
+      filament: parseFloat($('sl-filament').value) || 1.75,
+      skin: Math.round(clamp(readNum('sl-skin', 2), 0, 10)),
+      printSpeed: clamp(readNum('sl-speed', 45), 5, 300),
+      travelSpeed: clamp(readNum('sl-travel', 120), 10, 500),
+      nozzleTemp: clamp(readNum('sl-tnoz', 200), 0, 350),
+      bedTemp: clamp(readNum('sl-tbed', 60), 0, 150),
+      retract: clamp(readNum('sl-retract', 0.8), 0, 10),
+      flow: 1.0
+    };
+  }
+
+  /* Build world-space triangle list, centered on the 220x220 bed at Z=0 */
+  function collectSlicerTriangles() {
+    var b = computeWorldBBox();
+    if (!b) throw new Error('Нет видимых объектов для нарезки');
+    var cx = (b[0] + b[3]) / 2, cy = (b[1] + b[4]) / 2;
+    var sx = 110 - cx, sy = 110 - cy, sz = -b[2];
+    var total = 0, i, j;
+    var worldMeshes = [];
+    for (i = 0; i < App.objects.length; i++) {
+      var ob = App.objects[i];
+      if (!ob.visible || !ob.mesh.count) continue;
+      var wm = CAD.mesh.transform(ob.mesh, ob.matrix);
+      total += wm.count;
+      worldMeshes.push(wm);
+    }
+    if (!total) throw new Error('Нет видимых объектов для нарезки');
+    var tris = new Float32Array(total * 3);
+    var off = 0;
+    for (i = 0; i < worldMeshes.length; i++) {
+      var p = worldMeshes[i].pos;
+      for (j = 0; j < p.length; j += 3) {
+        tris[off++] = p[j] + sx;
+        tris[off++] = p[j + 1] + sy;
+        tris[off++] = p[j + 2] + sz;
+      }
+    }
+    return { tris: tris, ntris: total / 3, bbox: b };
+  }
+
+  function updatePreviewLabel() {
+    var lbl = $('prev-layer-label');
+    if (!lbl) return;
+    if (!App.previewData) { lbl.textContent = 'Слой'; return; }
+    lbl.textContent = 'Слой ' + (App.previewLayer + 1) + ' / ' + App.previewData.layers;
+  }
+  function updatePlayButton() {
+    var btn = $('btn-play');
+    if (btn) btn.textContent = App.previewPlaying ? '■ Стоп' : '▶ Проиграть';
+  }
+
+  function stopPlay() {
+    if (App.playTimer) { clearInterval(App.playTimer); App.playTimer = null; }
+    App.previewPlaying = false;
+    updatePlayButton();
+  }
+
+  function togglePlay() {
+    if (!App.previewData) { toast('Сначала нарежьте G-code'); return; }
+    if (App.previewPlaying) { stopPlay(); return; }
+    App.previewPlaying = true;
+    updatePlayButton();
+    if (!App.previewOn) {
+      App.previewOn = true;
+      $('chk-preview').checked = true;
+    }
+    if (App.previewLayer >= App.previewData.layers - 1) App.previewLayer = 0;
+    App.renderer.setPreview(App.previewData, App.previewLayer);
+    App.playTimer = setInterval(function () {
+      if (!App.previewData) { stopPlay(); return; }
+      if (App.previewLayer >= App.previewData.layers - 1) { stopPlay(); return; }
+      App.previewLayer++;
+      var sl = $('prev-layer');
+      if (sl) sl.value = App.previewLayer;
+      updatePreviewLabel();
+      App.renderer.setPreview(App.previewData, App.previewLayer);
+      requestRender();
+    }, 200);
+    updatePreviewLabel();
+    requestRender();
+  }
+
+  function showSliceResult(layers, data, ms, bytes) {
+    var el = $('slice-result');
+    el.className = 'result';
+    el.innerHTML = '<b>' + layers + '</b> слоёв\n' +
+      'Пруток: <b>' + (data.filament_mm / 1000).toFixed(2) + '</b> м ≈ <b>' + data.grams.toFixed(1) + '</b> г\n' +
+      'Время печати: ~<b>' + formatTime(data.seconds) + '</b>\n' +
+      'G-code: <b>' + fmtBytes(bytes) + '</b>, расчёт ' + ms + ' мс';
+  }
+
+  function doSlice() {
+    if (!App.wasmReady) {
+      toast(App.wasmError ? ('WASM слайсер недоступен: ' + App.wasmError) : 'WASM слайсер ещё загружается…');
+      return;
+    }
+    if (!App.objects.length) { toast('Сцена пуста — добавьте объекты'); return; }
+    if (App.previewPlaying) stopPlay();
+    var btn = $('btn-slice');
+    btn.disabled = true;
+    setStatus('Нарезка G-code…');
+    setTimeout(function () {
+      var t0 = Date.now();
+      try {
+        var col = collectSlicerTriangles();
+        var p = readSliceParams();
+        var res = CAD.slicer.slice(col.tris, p);
+        var data = CAD.slicer.parseGcode(res.gcode);
+        var r = p.filament / 2;
+        data.grams = data.filament_mm * Math.PI * r * r * 0.00124;
+        var ms = Date.now() - t0;
+        App.gcode = res.gcode;
+        App.previewData = data;
+        App.previewOn = true;
+        App.previewLayer = Math.max(0, data.layers - 1);
+        App.sliceInfo = { layers: res.layers, data: data, ms: ms };
+        $('chk-preview').checked = true;
+        var sl = $('prev-layer');
+        sl.max = Math.max(0, data.layers - 1);
+        sl.value = App.previewLayer;
+        sl.disabled = false;
+        $('btn-play').disabled = false;
+        $('btn-download').disabled = false;
+        App.renderer.setPreview(data, App.previewLayer);
+        updatePreviewLabel();
+        showSliceResult(res.layers, data, ms, res.gcode.length);
+        setStatus('Нарезано: ' + res.layers + ' слоёв · ' + fmtBytes(res.gcode.length) + ' G-code · ' + ms + ' мс');
+      } catch (err) {
+        console.error(err);
+        toast('Ошибка нарезки: ' + (err && err.message ? err.message : err));
+        setStatus('Ошибка нарезки');
+      }
+      btn.disabled = false;
+      requestRender();
+    }, 40);
+  }
+
+  /* ================= canvas input ================= */
+
+  function bindCanvas() {
+    var canvas = App.canvas;
+    var ptr = { down: false, button: 0, x: 0, y: 0, startX: 0, startY: 0, moved: false, mode: 'orbit' };
+    var touch = { active: false, multi: false, moved: false, x: 0, y: 0, startX: 0, startY: 0, t0: 0, pinch: false, dist: 0, cx: 0, cy: 0 };
+
+    function handlePick(clientX, clientY, additive) {
+      var rect = canvas.getBoundingClientRect();
+      var sx = clientX - rect.left, sy = clientY - rect.top;
+      var id = App.renderer.pick(sx, sy, App.objects);
+      if (id < 0 || id === undefined) {
+        if (!additive) App.selectOnly(null);
+      } else if (additive) {
+        App.toggleSelect(id);
+      } else {
+        App.selectOnly(id);
+      }
+    }
+
+    on(canvas, 'mousedown', function (e) {
+      ptr.down = true;
+      ptr.button = e.button;
+      ptr.mode = (e.button === 0 && !e.shiftKey) ? 'orbit' : 'pan';
+      ptr.x = e.clientX; ptr.y = e.clientY;
+      ptr.startX = e.clientX; ptr.startY = e.clientY;
+      ptr.moved = false;
+      e.preventDefault();
+    });
+    on(global, 'mousemove', function (e) {
+      if (!ptr.down) return;
+      var dx = e.clientX - ptr.x, dy = e.clientY - ptr.y;
+      ptr.x = e.clientX; ptr.y = e.clientY;
+      if (Math.abs(e.clientX - ptr.startX) + Math.abs(e.clientY - ptr.startY) > 4) ptr.moved = true;
+      if (ptr.moved) {
+        if (ptr.mode === 'orbit') App.renderer.orbit(dx, dy);
+        else App.renderer.pan(dx, dy);
+        requestRender();
+      }
+    });
+    on(global, 'mouseup', function (e) {
+      if (!ptr.down) return;
+      ptr.down = false;
+      if (!ptr.moved && ptr.button === 0) {
+        handlePick(e.clientX, e.clientY, e.ctrlKey || e.metaKey || e.shiftKey);
+      }
+    });
+    on(canvas, 'contextmenu', function (e) { e.preventDefault(); });
+    on(canvas, 'wheel', function (e) {
+      e.preventDefault();
+      var d = e.deltaY || e.wheelDelta || 0;
+      if (d === 0) return;
+      App.renderer.zoom(d > 0 ? 1.12 : 1 / 1.12);
+      requestRender();
+    }, { passive: false });
+
+    function tdist(t) {
+      var dx = t[0].clientX - t[1].clientX, dy = t[0].clientY - t[1].clientY;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+    on(canvas, 'touchstart', function (e) {
+      e.preventDefault();
+      if (e.touches.length === 1) {
+        touch.active = true; touch.multi = false; touch.moved = false; touch.pinch = false;
+        touch.x = e.touches[0].clientX; touch.y = e.touches[0].clientY;
+        touch.startX = touch.x; touch.startY = touch.y;
+        touch.t0 = Date.now();
+      } else if (e.touches.length >= 2) {
+        touch.active = false; touch.multi = true; touch.moved = true;
+        touch.pinch = true;
+        touch.dist = tdist(e.touches);
+        touch.cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        touch.cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      }
+    }, { passive: false });
+    on(canvas, 'touchmove', function (e) {
+      e.preventDefault();
+      if (e.touches.length >= 2) {
+        var d = tdist(e.touches);
+        var cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        var cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        if (!touch.pinch) {
+          touch.pinch = true; touch.dist = d; touch.cx = cx; touch.cy = cy;
+          touch.multi = true;
+          return;
+        }
+        if (touch.dist > 1 && d > 1) App.renderer.zoom(touch.dist / d);
+        App.renderer.pan(cx - touch.cx, cy - touch.cy);
+        touch.dist = d; touch.cx = cx; touch.cy = cy;
+        requestRender();
+      } else if (e.touches.length === 1 && touch.active) {
+        var x = e.touches[0].clientX, y = e.touches[0].clientY;
+        var dx = x - touch.x, dy = y - touch.y;
+        touch.x = x; touch.y = y;
+        if (Math.abs(x - touch.startX) + Math.abs(y - touch.startY) > 6) touch.moved = true;
+        if (touch.moved) {
+          App.renderer.orbit(dx, dy);
+          requestRender();
+        }
+      }
+    }, { passive: false });
+    on(canvas, 'touchend', function (e) {
+      e.preventDefault();
+      if (e.touches.length === 0) {
+        if (touch.active && !touch.multi && !touch.moved && (Date.now() - touch.t0) < 450) {
+          var t = e.changedTouches && e.changedTouches[0];
+          if (t) handlePick(t.clientX, t.clientY, false);
+        }
+        touch.active = false; touch.multi = false; touch.pinch = false;
+      } else if (e.touches.length === 1) {
+        touch.active = true; touch.multi = false; touch.pinch = false; touch.moved = true;
+        touch.x = e.touches[0].clientX; touch.y = e.touches[0].clientY;
+        touch.startX = touch.x; touch.startY = touch.y;
+      }
+    }, { passive: false });
+    on(canvas, 'touchcancel', function () {
+      touch.active = false; touch.multi = false; touch.pinch = false;
+    });
+  }
+
+  /* ================= keyboard / Android back ================= */
+
+  function onKey(e) {
+    var tag = (e.target && e.target.tagName ? e.target.tagName : '').toLowerCase();
+    if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+      if (e.key === 'Escape' || e.keyCode === 27) e.target.blur();
+      return;
+    }
+    var key = e.key || '', code = e.keyCode || 0;
+    if (key === 'Delete' || key === 'Backspace' || code === 46 || code === 8) {
+      deleteSelected();
+      e.preventDefault();
+    } else if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'Z' || code === 90)) {
+      if (e.shiftKey) App.redo(); else App.undo();
+      e.preventDefault();
+    } else if ((e.ctrlKey || e.metaKey) && (key === 'y' || key === 'Y' || code === 89)) {
+      App.redo();
+      e.preventDefault();
+    } else if (key === 'Escape' || code === 27) {
+      $('help-modal').className = 'modal hidden';
+      closeDrawers();
+      App.selectOnly(null);
+    }
+  }
+
+  App.handleBack = function () {
+    if ($('help-modal').className.indexOf('hidden') < 0) {
+      $('help-modal').className = 'modal hidden';
+      return true;
+    }
+    if (document.body.classList.contains('left-open') || document.body.classList.contains('right-open')) {
+      closeDrawers();
+      return true;
+    }
+    if (App.previewOn) {
+      App.previewOn = false;
+      $('chk-preview').checked = false;
+      requestRender();
+      return true;
+    }
+    return false;
+  };
+
+  /* ================= render ================= */
+
+  function requestRender() {
+    if (App._renderQueued) return;
+    App._renderQueued = true;
+    global.requestAnimationFrame(function () {
+      App._renderQueued = false;
+      if (!App.renderer) return;
+      try {
+        App.renderer.render({
+          objects: App.objects,
+          preview: (App.previewOn && App.previewData) ? App.previewData : null,
+          previewLayer: App.previewLayer
+        });
+      } catch (e) {
+        console.error(e);
+      }
+    });
+  }
+  App.requestRender = requestRender;
+  App.toast = toast;
+
+  function refreshUI() {
+    refreshObjectList();
+    refreshProps();
+    updateInfo();
+    updateHistoryButtons();
+    updatePreviewLabel();
+    updatePlayButton();
+  }
+
+  /* ================= init ================= */
+
+  function loadInitialScene() {
+    var stored = loadStoredProject();
+    if (stored && stored.objects && stored.objects.length) {
+      try {
+        applyProject(stored);
+        return;
+      } catch (e) {
+        console.warn('Не удалось загрузить автосохранение:', e);
+      }
+    }
+    /* demo scene: plate with a cylinder piercing through it (ready for Subtract) */
+    var box = CAD.mesh.box(40, 30, 16);
+    addObject('Основание', box);
+    var cyl = CAD.mesh.cylinder(6, 24, 40);
+    addObject('Цилиндр', cyl, { pos: [10, 5, 0] });
+    App.selected = [];
+    App.syncSelection();
+  }
+
+  function showFatal(msg) {
+    var el = document.createElement('div');
+    el.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:0;z-index:999;background:#0f131a;color:#dfe6f0;padding:24px;font-family:sans-serif;';
+    el.innerHTML = '<h2 style="color:#ff9f43">WebCAD 3D</h2><p>Не удалось запустить 3D-движок:</p><p style="color:#f08b8b">' +
+      String(msg).replace(/</g, '&lt;') + '</p><p>Требуется поддержка WebGL (Android WebView 67+).</p>';
+    document.body.appendChild(el);
+  }
+
+  function init() {
+    App.canvas = $('viewport');
+    try {
+      App.renderer = new CAD.Renderer(App.canvas);
+    } catch (e) {
+      showFatal(e && e.message ? e.message : e);
+      return;
+    }
+    bindUI();
+    bindCanvas();
+    loadInitialScene();
+    refreshUI();
+    fitView();
+    requestRender();
+
+    CAD.slicer.load().then(function () {
+      App.wasmReady = true;
+      setSlicerStatus('WASM слайсер готов (baseline MVP · WebView 67+)', 'ok');
+    }, function (err) {
+      App.wasmError = err && err.message ? err.message : String(err);
+      setSlicerStatus('WASM недоступен: ' + App.wasmError, 'err');
+    });
+
+    on(global, 'resize', function () { requestRender(); });
+    on(global, 'orientationchange', function () { setTimeout(requestRender, 350); });
+    on(document, 'keydown', onKey);
+
+    var lastErr = null;
+    global.onerror = function (msg, src, line, col) {
+      var text = String(msg) + ' @ ' + (line || 0) + ':' + (col || 0);
+      if (text !== lastErr) {
+        lastErr = text;
+        toast('Ошибка: ' + msg);
+      }
+      return false;
+    };
+    if (global.AndroidCAD && typeof global.AndroidCAD.setReady === 'function') {
+      try { global.AndroidCAD.setReady(); } catch (e) { /* ignore */ }
+    }
+    App.ready = true;
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

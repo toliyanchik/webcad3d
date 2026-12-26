@@ -1,0 +1,347 @@
+#!/usr/bin/env node
+// Integration test of the web UI under JSDOM with a stubbed WebGL context.
+// Covers: init/demo scene, primitives, sketch, revolve, CSG boolean via UI,
+// properties editing, slicing through WASM, G-code preview, downloads (Android
+// bridge), project save/load, undo/redo.
+'use strict';
+var fs = require('fs');
+var path = require('path');
+var assert = require('assert');
+var JSDOM = require('jsdom').JSDOM;
+var root = path.resolve(__dirname, '..');
+var webDir = path.join(root, 'web');
+
+function fakeGL() {
+  var calls = { drawArrays: 0, bufferData: 0 };
+  var gl = {
+    VERTEX_SHADER: 35633, FRAGMENT_SHADER: 35632, COMPILE_STATUS: 35713, LINK_STATUS: 35714,
+    ARRAY_BUFFER: 34962, STATIC_DRAW: 35044, DYNAMIC_DRAW: 35048,
+    COLOR_BUFFER_BIT: 16384, DEPTH_BUFFER_BIT: 256, DEPTH_TEST: 2929, LEQUAL: 515,
+    CULL_FACE: 2884, BLEND: 3042, POLYGON_OFFSET_FILL: 32823, FLOAT: 5126, TRIANGLES: 4, LINES: 1,
+    _calls: calls,
+    createShader: function () { return {}; }, shaderSource: function () { }, compileShader: function () { },
+    getShaderParameter: function () { return true; }, getShaderInfoLog: function () { return ''; },
+    deleteShader: function () { },
+    createProgram: function () { return {}; }, attachShader: function () { }, linkProgram: function () { },
+    getProgramParameter: function () { return true; }, getProgramInfoLog: function () { return ''; },
+    getAttribLocation: function (p, name) { return name === 'aPos' ? 0 : 1; },
+    getUniformLocation: function () { return {}; },
+    createBuffer: function () { return {}; }, bindBuffer: function () { }, bufferData: function () { calls.bufferData++; },
+    deleteBuffer: function () { },
+    enableVertexAttribArray: function () { }, disableVertexAttribArray: function () { },
+    vertexAttribPointer: function () { }, vertexAttrib3f: function () { },
+    useProgram: function () { }, uniformMatrix4fv: function () { }, uniformMatrix3fv: function () { },
+    uniform3f: function () { }, uniform1f: function () { },
+    drawArrays: function () { calls.drawArrays++; }, viewport: function () { }, clearColor: function () { },
+    clear: function () { }, enable: function () { }, disable: function () { }, depthFunc: function () { },
+    polygonOffset: function () { }
+  };
+  return gl;
+}
+
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+var dom = new JSDOM(fs.readFileSync(path.join(webDir, 'index.html'), 'utf8'), {
+  url: 'file://' + path.join(webDir, 'index.html'),
+  runScripts: 'outside-only',
+  pretendToBeVisual: true,
+  beforeParse: function (window) {
+    window.WebAssembly = WebAssembly;
+    window.TextEncoder = TextEncoder;
+    window.TextDecoder = TextDecoder;
+    window.requestAnimationFrame = function (cb) { return setTimeout(function () { cb(Date.now()); }, 0); };
+    window.URL.createObjectURL = function () { return 'blob:test'; };
+    window.URL.revokeObjectURL = function () { };
+    window.confirm = function () { return true; };
+    window.fakeGL = fakeGL();
+    window.HTMLCanvasElement.prototype.getContext = function (type) {
+      if (type === 'webgl' || type === 'experimental-webgl') return window.fakeGL;
+      return null;
+    };
+    Object.defineProperty(window.HTMLCanvasElement.prototype, 'clientWidth', { get: function () { return 800; } });
+    Object.defineProperty(window.HTMLCanvasElement.prototype, 'clientHeight', { get: function () { return 600; } });
+    window.HTMLCanvasElement.prototype.getBoundingClientRect = function () {
+      return { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 };
+    };
+    window.addEventListener('error', function (e) { console.error('window error:', e.message); });
+  }
+});
+var win = dom.window;
+var doc = win.document;
+win.console = console;
+
+// load scripts in the same order as index.html
+var scripts = ['math.js', 'mesh.js', 'csg.js', 'stl.js', 'renderer.js', 'slicer_wasm.js', 'slicer.js', 'app.js'];
+scripts.forEach(function (f) {
+  var code = fs.readFileSync(path.join(webDir, 'js', f), 'utf8');
+  try {
+    win.eval(code);
+  } catch (e) {
+    console.error('Failed to eval', f, e);
+    throw e;
+  }
+});
+
+var CAD = win.CAD;
+var App = CAD.app;
+function $(id) { return doc.getElementById(id); }
+function click(el) { el.dispatchEvent(new win.MouseEvent('click', { bubbles: true })); }
+function setVal(id, v) {
+  var el = $(id);
+  el.value = v;
+  el.dispatchEvent(new win.Event('input', { bubbles: true }));
+  el.dispatchEvent(new win.Event('change', { bubbles: true }));
+}
+
+async function run() {
+  assert(App && App.ready, 'app initialized');
+  assert(App.renderer, 'renderer created');
+  assert.strictEqual(App.objects.length, 2, 'demo scene has 2 objects');
+  console.log('  init/demo scene: ' + App.objects.map(function (o) { return o.name; }).join(', ') + ' — OK');
+
+  // wait for wasm
+  for (var i = 0; i < 100 && !App.wasmReady; i++) await sleep(20);
+  assert(App.wasmReady, 'wasm loaded: ' + App.wasmError);
+  assert(/готов/.test($('slicer-status').textContent), 'slicer status text');
+  console.log('  WASM loaded: ' + $('slicer-status').textContent + ' — OK');
+
+  // render happened through fake GL
+  await sleep(30);
+  assert(win.fakeGL._calls.drawArrays > 0, 'renderer issued draw calls');
+  console.log('  WebGL draw calls via stub: ' + win.fakeGL._calls.drawArrays + ' — OK');
+
+  // add primitive via UI button
+  var boxBtn = doc.querySelector('[data-prim="box"]');
+  click(boxBtn);
+  assert.strictEqual(App.objects.length, 3, 'box added');
+  assert(App.selected.length === 1 && App.objects[2].id === App.selected[0], 'new box selected');
+  console.log('  add primitive via UI: ' + App.objects[2].name + ' — OK');
+
+  // sketch extrude via UI
+  $('sk-shape').value = 'star';
+  setVal('sk-a', '30'); setVal('sk-b', '14'); setVal('sk-h', '8'); setVal('sk-n', '6');
+  click($('btn-sketch'));
+  assert.strictEqual(App.objects.length, 4, 'star extrude added');
+  assert(App.objects[3].mesh.count / 3 > 20, 'star geometry');
+  console.log('  sketch extrude (star): ' + App.objects[3].mesh.count / 3 + ' tris — OK');
+
+  // revolve via UI
+  $('rv-profile').value = 'vase';
+  click($('btn-revolve'));
+  assert.strictEqual(App.objects.length, 5, 'vase added');
+  console.log('  revolve (vase): ' + App.objects[4].mesh.count / 3 + ' tris — OK');
+
+  // undo removes vase, redo brings it back
+  click($('btn-undo'));
+  assert.strictEqual(App.objects.length, 4, 'undo');
+  click($('btn-redo'));
+  assert.strictEqual(App.objects.length, 5, 'redo');
+  console.log('  undo/redo — OK');
+
+  // properties: move selected vase
+  App.selectOnly(App.objects[4].id);
+  setVal('pr-x', '15');
+  setVal('pr-ry', '30');
+  setVal('pr-sx', '1.5');
+  var vase = App.objects[4];
+  assert(Math.abs(vase.pos[0] - 15) < 1e-6, 'pos X updated: ' + vase.pos[0]);
+  assert(Math.abs(vase.rot[1] - 30) < 1e-6, 'rot Y updated');
+  assert(Math.abs(vase.scale[0] - 1.5) < 1e-6, 'scale X updated');
+  assert(Math.abs(vase.matrix[12] - 15) < 1e-6, 'matrix rebuilt');
+  console.log('  properties edit — OK');
+
+  // delete the star & vase so the demo box+cylinder remain
+  var ids = [App.objects[3].id, App.objects[4].id];
+  App.selectOnly(ids[0]); App.toggleSelect(ids[1]);
+  click($('btn-del'));
+  assert.strictEqual(App.objects.length, 3, 'deleted 2 objects');
+  // delete the extra box (index 2)
+  App.selectOnly(App.objects[2].id);
+  click($('btn-del'));
+  assert.strictEqual(App.objects.length, 2, 'back to demo 2 objects');
+
+  // boolean subtract via UI: first select A (base box), then B (cylinder)
+  var base = App.objects[0], cyl = App.objects[1];
+  var origTris = base.mesh.count / 3;
+  App.selectOnly(base.id);
+  App.toggleSelect(cyl.id);
+  click(doc.querySelector('[data-bool="subtract"]'));
+  assert.strictEqual(App.objects.length, 1, 'boolean result is single object');
+  var res = App.objects[0];
+  assert(res.mesh.count / 3 > 100, 'boolean result triangles: ' + res.mesh.count / 3);
+  assert(res.name.indexOf('Вычитание') === 0, 'result renamed: ' + res.name);
+  // verify volume dropped by about the hole (pi*6^2*16 = 1810)
+  var vol = 0, p = res.mesh.pos;
+  for (i = 0; i + 2 < res.mesh.count; i += 3) {
+    var b0 = i * 3;
+    vol += (p[b0] * (p[b0 + 4] * p[b0 + 8] - p[b0 + 5] * p[b0 + 7]) -
+      p[b0 + 1] * (p[b0 + 3] * p[b0 + 8] - p[b0 + 5] * p[b0 + 6]) +
+      p[b0 + 2] * (p[b0 + 3] * p[b0 + 7] - p[b0 + 4] * p[b0 + 6])) / 6;
+  }
+  var boxVol = 40 * 30 * 16, hole = Math.PI * 36 * 16;
+  assert(Math.abs(vol - (boxVol - hole)) < 250, 'boolean volume ' + vol + ' expected ~' + (boxVol - hole));
+  console.log('  boolean subtract via UI: ' + (origTris) + ' tris base -> result ' + res.mesh.count / 3 +
+    ' tris, volume ' + vol.toFixed(0) + ' — OK');
+
+  // drop to bed & bake
+  setVal('pr-rz', '25');
+  click($('btn-bed'));
+  click($('btn-bake'));
+  var ob = App.objects[0];
+  assert(ob.pos[0] === 0 && ob.rot[2] === 0, 'bake reset transform');
+  assert(Math.abs(ob.mesh.bbox[2]) < 1e-4, 'baked geometry sits on Z=0: ' + ob.mesh.bbox[2]);
+  console.log('  drop to bed + bake — OK');
+
+  // slice via UI
+  setVal('sl-layer', '0.2'); setVal('sl-walls', '2'); setVal('sl-infill', '25');
+  setVal('sl-filament', '1.75');
+  click($('btn-slice'));
+  for (i = 0; i < 300 && !App.gcode; i++) await sleep(25);
+  assert(App.gcode, 'gcode generated');
+  assert(App.previewData, 'preview data parsed');
+  assert(App.previewData.layers === 80, 'layers: ' + App.previewData.layers);
+  assert(App.previewOn, 'preview auto-enabled');
+  assert(!$('btn-download').disabled, 'download enabled');
+  assert(!$('prev-layer').disabled, 'layer slider enabled');
+  var resText = $('slice-result').textContent;
+  assert(/слоёв/.test(resText) && /Пруток/.test(resText) && /Время/.test(resText), 'result text: ' + resText);
+  // gcode sanity
+  assert(/G28 ; home all/.test(App.gcode), 'gcode homing');
+  assert(/M109 S200 T0/.test(App.gcode), 'gcode nozzle temp');
+  assert(/X110\.000 Y110\.000/.test(App.gcode) || /X\d+\.\d+ Y\d+\.\d+/.test(App.gcode), 'gcode coords');
+  // preview coordinates must fit within bed (+-110) around origin
+  var minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9, maxZ = -1e9;
+  var pos = App.previewData.positions;
+  for (i = 0; i < pos.length; i += 3) {
+    minX = Math.min(minX, pos[i]); maxX = Math.max(maxX, pos[i]);
+    minY = Math.min(minY, pos[i + 1]); maxY = Math.max(maxY, pos[i + 1]);
+    maxZ = Math.max(maxZ, pos[i + 2]);
+  }
+  assert(minX > -60 && maxX < 60, 'preview X within bed: ' + minX + '..' + maxX);
+  assert(minY > -60 && maxY < 60, 'preview Y within bed: ' + minY + '..' + maxY);
+  assert(maxZ > 14 && maxZ < 17, 'preview Z ~16: ' + maxZ);
+  console.log('  slice via UI: ' + App.previewData.layers + ' layers, ' + App.previewData.filament_mm.toFixed(0) +
+    ' mm filament, ' + App.previewData.grams.toFixed(1) + ' g, ' + (App.gcode.length / 1024).toFixed(0) + ' KB — OK');
+
+  // preview renders with toolpaths: renderer draws lines
+  await sleep(30);
+  var drawsBefore = win.fakeGL._calls.drawArrays;
+  click($('chk-preview'));
+  click($('chk-preview'));
+  App.requestRender();
+  await sleep(30);
+  assert(win.fakeGL._calls.drawArrays > drawsBefore, 'preview draw calls');
+  // layer slider
+  var slider = $('prev-layer');
+  slider.value = '5';
+  slider.dispatchEvent(new win.Event('input', { bubbles: true }));
+  assert.strictEqual(App.previewLayer, 5, 'slider sets layer');
+  assert(/Слой 6 \/ /.test($('prev-layer-label').textContent), 'layer label: ' + $('prev-layer-label').textContent);
+  // play/pause
+  click($('btn-play'));
+  assert(App.previewPlaying, 'playing');
+  await sleep(700);
+  assert(App.previewLayer > 5, 'playback advances layer: ' + App.previewLayer);
+  click($('btn-play'));
+  assert(!App.previewPlaying, 'stopped');
+  console.log('  layer preview controls — OK');
+
+  // Android bridge downloads
+  var saved = {};
+  win.AndroidCAD = {
+    saveFile: function (name, b64) { saved[name] = b64; }
+  };
+  click($('btn-download'));
+  var gk = Object.keys(saved)[0];
+  assert(/\.gcode$/.test(gk), 'gcode file saved: ' + gk);
+  var gcodeBack = Buffer.from(saved[gk], 'base64').toString('utf8');
+  assert(gcodeBack === App.gcode, 'gcode roundtrip through bridge');
+  console.log('  Android bridge saveFile (.gcode) — OK');
+
+  // mode toggles on mobile (simulate narrow window)
+  click($('btn-export-stl'));
+  var stlKey = Object.keys(saved).filter(function (k) { return /\.stl$/.test(k); })[0];
+  assert(stlKey, 'stl saved via bridge');
+  var stlBuf = Buffer.from(saved[stlKey], 'base64');
+  assert.strictEqual(stlBuf.readUInt32LE(80), App.objects[0].mesh.count / 3, 'binary STL triangle count');
+  click($('btn-export-obj'));
+  var objKey = Object.keys(saved).filter(function (k) { return /\.obj$/.test(k); })[0];
+  assert(objKey && Buffer.from(saved[objKey], 'base64').toString('utf8').indexOf('\nv ') >= 0, 'obj saved');
+  click($('btn-save-proj'));
+  var projKey = Object.keys(saved).filter(function (k) { return /\.json$/.test(k); })[0];
+  assert(projKey, 'project saved');
+  var projText = Buffer.from(saved[projKey], 'base64').toString('utf8');
+  var proj = JSON.parse(projText);
+  assert.strictEqual(proj.objects.length, 1, 'project has 1 object');
+  console.log('  export STL / OBJ / project via bridge — OK');
+
+  // clearing scene then loading project via UI (simulate FileReader path by calling applyProject through loadProject)
+  var savedTris = App.objects[0].mesh.count;
+  click($('btn-clear'));
+  assert.strictEqual(App.objects.length, 0, 'scene cleared');
+  // load project back via hidden state: emulate loadProject via file input is hard; call internal through export+import API:
+  // use open-project flow: set App.fileMode & dispatch change with a fake File
+  var file = new win.File([projText], 'proj.json', { type: 'application/json' });
+  var input = $('file-input');
+  Object.defineProperty(input, 'files', { value: [file], configurable: true });
+  App.fileMode = 'project';
+  input.dispatchEvent(new win.Event('change', { bubbles: true }));
+  for (i = 0; i < 200 && App.objects.length === 0; i++) await sleep(20);
+  assert.strictEqual(App.objects.length, 1, 'project loaded from file');
+  assert.strictEqual(App.objects[0].mesh.count, savedTris, 'mesh restored exactly');
+  console.log('  project load from file — OK');
+
+  // after scene change slice is invalidated
+  click(doc.querySelector('[data-prim="sphere"]'));
+  assert(App.gcode === null && !App.previewOn, 'slice invalidated after scene change');
+  assert($('btn-download').disabled, 'download disabled after invalidation');
+  console.log('  slice invalidation after edit — OK');
+
+  // STL import via file input
+  var stlFile = new win.File([stlBuf], 'import.stl', { type: 'model/stl' });
+  Object.defineProperty(input, 'files', { value: [stlFile], configurable: true });
+  App.fileMode = 'stl';
+  var before = App.objects.length;
+  input.dispatchEvent(new win.Event('change', { bubbles: true }));
+  for (i = 0; i < 200 && App.objects.length === before; i++) await sleep(20);
+  assert.strictEqual(App.objects.length, before + 1, 'STL imported');
+  var imp = App.objects[App.objects.length - 1];
+  assert(Math.abs(imp.mesh.bbox[2]) < 1e-3, 'imported STL sits on bed');
+  console.log('  STL import via file input: ' + imp.mesh.count / 3 + ' tris — OK');
+
+  // help modal + Android back handling
+  click($('btn-help'));
+  assert($('help-modal').className === 'modal', 'help open');
+  assert(App.handleBack() === true && $('help-modal').className.indexOf('hidden') >= 0, 'back closes help');
+  // slice everything (2 objects: sphere + imported STL) to test multi-object slicing
+  click($('btn-slice'));
+  for (i = 0; i < 400 && !App.gcode; i++) await sleep(25);
+  assert(App.gcode, 'multi-object slice');
+  console.log('  multi-object slicing — OK');
+
+  // sketch shapes & all primitives sanity via UI
+  ['cylinder', 'cone', 'sphere', 'torus'].forEach(function (t) {
+    click(doc.querySelector('[data-prim="' + t + '"]'));
+  });
+  $('sk-shape').value = 'circle'; click($('btn-sketch'));
+  $('sk-shape').value = 'ngon'; click($('btn-sketch'));
+  $('sk-shape').value = 'rect'; click($('btn-sketch'));
+  $('rv-profile').value = 'barrel'; click($('btn-revolve'));
+  $('rv-profile').value = 'dome'; click($('btn-revolve'));
+  $('rv-profile').value = 'spool'; click($('btn-revolve'));
+  assert(App.objects.length >= 13, 'all generators produce objects: ' + App.objects.length);
+  // boolean union of two objects
+  var n0 = App.objects.length;
+  App.selectOnly(App.objects[n0 - 1].id);
+  App.toggleSelect(App.objects[n0 - 2].id);
+  click(doc.querySelector('[data-bool="union"]'));
+  assert.strictEqual(App.objects.length, n0 - 1, 'union merged two objects');
+  console.log('  all primitives/sketches/revolves + union — OK');
+
+  console.log('app.test.js: ALL TESTS PASSED');
+}
+
+run().then(function () { process.exit(0); }).catch(function (e) {
+  console.error('app.test.js FAILED:', e && e.stack || e);
+  process.exit(1);
+});
