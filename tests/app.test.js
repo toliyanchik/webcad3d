@@ -183,6 +183,20 @@ async function run() {
   assert(Math.abs(vase.scale[0] - 40 / baseW) < 1e-3, 'scale derived from mm size');
   console.log('  size edit in mm (W/H) — OK');
 
+  // position sliders (mm) sync with numeric fields, geometry and drag
+  var slX = $('pr-x-r');
+  assert(slX, 'position X slider exists');
+  assert(Math.abs(parseFloat(slX.value) - 15) < 0.01, 'position slider reflects X: ' + slX.value);
+  slX.value = '-25.5';
+  slX.dispatchEvent(new win.Event('input', { bubbles: true }));
+  slX.dispatchEvent(new win.Event('change', { bubbles: true }));
+  assert(Math.abs(vase.pos[0] - (-25.5)) < 1e-6, 'position slider sets X: ' + vase.pos[0]);
+  assert(Math.abs(parseFloat($('pr-x').value) - (-25.5)) < 0.01, 'number field synced with position slider');
+  assert(parseFloat(slX.min) <= -25.5 && parseFloat(slX.max) >= 220, 'position slider range');
+  setVal('pr-y', '33');
+  assert(Math.abs(parseFloat($('pr-y-r').value) - 33) < 0.01, 'Y slider synced with number field: ' + $('pr-y-r').value);
+  console.log('  position sliders (mm) — OK');
+
   // size sliders (mm) sync with numeric fields and geometry
   var slW = $('pr-w-r');
   assert(slW, 'width slider exists');
@@ -212,6 +226,8 @@ async function run() {
   win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 130, clientY: 115, button: 0, bubbles: true }));
   assert(Math.abs(vase.pos[0] - (vx0 + 30)) < 1e-6, 'drag moved X: ' + vase.pos[0]);
   assert(Math.abs(vase.pos[1] - (vy0 + 15)) < 1e-6, 'drag moved Y: ' + vase.pos[1]);
+  assert(Math.abs(parseFloat($('pr-x-r').value) - vase.pos[0]) < 0.01, 'position X slider follows drag');
+  assert(Math.abs(parseFloat($('pr-y-r').value) - vase.pos[1]) < 0.01, 'position Y slider follows drag');
   click($('btn-undo'));
   var vaseU = App.objects[4];
   assert(Math.abs(vaseU.pos[0] - vx0) < 1e-6 && Math.abs(vaseU.pos[1] - vy0) < 1e-6, 'undo restores dragged pos');

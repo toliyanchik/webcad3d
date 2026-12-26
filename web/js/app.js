@@ -767,6 +767,9 @@
     $('pr-x').value = +ob.pos[0].toFixed(3);
     $('pr-y').value = +ob.pos[1].toFixed(3);
     $('pr-z').value = +ob.pos[2].toFixed(3);
+    setPosSlider('pr-x-r', ob.pos[0], -220, 220);
+    setPosSlider('pr-y-r', ob.pos[1], -220, 220);
+    setPosSlider('pr-z-r', ob.pos[2], -50, 220);
     $('pr-rx').value = +ob.rot[0].toFixed(2);
     $('pr-ry').value = +ob.rot[1].toFixed(2);
     $('pr-rz').value = +ob.rot[2].toFixed(2);
@@ -780,6 +783,18 @@
       if (nEl) nEl.value = +sz.toFixed(2);
       setSizeSlider(SIZE_SLIDER_IDS[ai], sz);
     }
+  }
+
+  var POS_IDS = ['pr-x', 'pr-y', 'pr-z'];
+  var POS_SLIDER_IDS = ['pr-x-r', 'pr-y-r', 'pr-z-r'];
+
+  function setPosSlider(slId, v, defMin, defMax) {
+    var sl = $(slId);
+    if (!sl) return;
+    sl.min = String(Math.min(defMin, Math.floor(v)));
+    sl.max = String(Math.max(defMax, Math.ceil(v)));
+    sl.step = '0.5';
+    sl.value = String(v);
   }
 
   /* untransformed mesh size along local axes (mm) */
@@ -871,7 +886,7 @@
     }
   }
 
-  function bindPropNumber(id, apply) {
+  function bindPropNumber(id, apply, sliderId, defMin, defMax) {
     var el = $(id);
     on(el, 'focus', function () {
       if (getSelectedObjects().length === 1) App._pendingSnap = captureState();
@@ -883,6 +898,7 @@
       if (!isFinite(v)) return;
       apply(sel[0], v);
       updateMatrix(sel[0]);
+      if (sliderId) setPosSlider(sliderId, v, defMin, defMax);
       requestRender();
     });
     on(el, 'change', function () {
@@ -890,6 +906,39 @@
       if (sel.length !== 1) { App._pendingSnap = null; return; }
       var v = parseFloat(String(el.value).replace(',', '.'));
       if (isFinite(v)) apply(sel[0], v);
+      updateMatrix(sel[0]);
+      pushPendingSnapshot();
+      invalidateSlice();
+      afterSceneChange(true);
+    });
+  }
+
+  /* position sliders (mm) synced with the numeric fields */
+  function bindPropSlider(axis, defMin, defMax) {
+    var sl = $(POS_SLIDER_IDS[axis]);
+    var num = $(POS_IDS[axis]);
+    if (!sl) return;
+    function prepSnap() {
+      if (getSelectedObjects().length === 1) App._pendingSnap = captureState();
+    }
+    on(sl, 'focus', prepSnap);
+    on(sl, 'pointerdown', prepSnap);
+    on(sl, 'touchstart', prepSnap);
+    on(sl, 'input', function () {
+      var sel = getSelectedObjects();
+      if (sel.length !== 1) return;
+      var v = parseFloat(String(sl.value).replace(',', '.'));
+      if (!isFinite(v)) return;
+      sel[0].pos[axis] = v;
+      updateMatrix(sel[0]);
+      if (num) num.value = +v.toFixed(3);
+      requestRender();
+    });
+    on(sl, 'change', function () {
+      var sel = getSelectedObjects();
+      if (sel.length !== 1) { App._pendingSnap = null; return; }
+      var v = parseFloat(String(sl.value).replace(',', '.'));
+      if (isFinite(v)) sel[0].pos[axis] = v;
       updateMatrix(sel[0]);
       pushPendingSnapshot();
       invalidateSlice();
@@ -954,9 +1003,12 @@
     }
 
     /* properties */
-    bindPropNumber('pr-x', function (ob, v) { ob.pos[0] = v; });
-    bindPropNumber('pr-y', function (ob, v) { ob.pos[1] = v; });
-    bindPropNumber('pr-z', function (ob, v) { ob.pos[2] = v; });
+    bindPropNumber('pr-x', function (ob, v) { ob.pos[0] = v; }, 'pr-x-r', -220, 220);
+    bindPropNumber('pr-y', function (ob, v) { ob.pos[1] = v; }, 'pr-y-r', -220, 220);
+    bindPropNumber('pr-z', function (ob, v) { ob.pos[2] = v; }, 'pr-z-r', -50, 220);
+    bindPropSlider(0, -220, 220);
+    bindPropSlider(1, -220, 220);
+    bindPropSlider(2, -50, 220);
     bindPropNumber('pr-rx', function (ob, v) { ob.rot[0] = v; });
     bindPropNumber('pr-ry', function (ob, v) { ob.rot[1] = v; });
     bindPropNumber('pr-rz', function (ob, v) { ob.rot[2] = v; });
@@ -1281,6 +1333,8 @@
       var ix = $('pr-x'), iy = $('pr-y');
       if (ix) ix.value = +drag.ob.pos[0].toFixed(3);
       if (iy) iy.value = +drag.ob.pos[1].toFixed(3);
+      setPosSlider('pr-x-r', drag.ob.pos[0], -220, 220);
+      setPosSlider('pr-y-r', drag.ob.pos[1], -220, 220);
       requestRender();
     }
     function endDrag(drag) {
