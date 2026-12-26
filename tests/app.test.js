@@ -162,6 +162,39 @@ async function run() {
   assert(Math.abs(vase.matrix[12] - 15) < 1e-6, 'matrix rebuilt');
   console.log('  properties edit — OK');
 
+  // size edit in mm (W/D/H)
+  var baseW = vase.mesh.bbox[3] - vase.mesh.bbox[0];
+  var baseH = vase.mesh.bbox[5] - vase.mesh.bbox[2];
+  setVal('pr-w', '40');
+  setVal('pr-h', '60');
+  assert(Math.abs(baseW * vase.scale[0] - 40) < 0.01, 'size W -> 40 mm, got ' + (baseW * vase.scale[0]));
+  assert(Math.abs(baseH * vase.scale[2] - 60) < 0.01, 'size H -> 60 mm, got ' + (baseH * vase.scale[2]));
+  assert(Math.abs(vase.scale[0] - 40 / baseW) < 1e-3, 'scale derived from mm size');
+  console.log('  size edit in mm (W/H) — OK');
+
+  // drag-to-move in viewport (move mode) + undo
+  var btnMove = $('btn-move');
+  click(btnMove);
+  assert(App.moveMode === true, 'move mode enabled');
+  assert(btnMove.className.indexOf('active') >= 0, 'move button active');
+  var origPick = App.renderer.pick, origRay = App.renderer.ray;
+  App.renderer.pick = function () { return vase.id; };
+  App.renderer.ray = function (sx, sy) { return { o: [sx, sy, 10], d: [0, 0, -1] }; };
+  var vx0 = vase.pos[0], vy0 = vase.pos[1];
+  var canvasEl = $('viewport');
+  canvasEl.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 100, clientY: 100, button: 0, bubbles: true }));
+  win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 130, clientY: 115, bubbles: true }));
+  win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 130, clientY: 115, button: 0, bubbles: true }));
+  assert(Math.abs(vase.pos[0] - (vx0 + 30)) < 1e-6, 'drag moved X: ' + vase.pos[0]);
+  assert(Math.abs(vase.pos[1] - (vy0 + 15)) < 1e-6, 'drag moved Y: ' + vase.pos[1]);
+  click($('btn-undo'));
+  var vaseU = App.objects[4];
+  assert(Math.abs(vaseU.pos[0] - vx0) < 1e-6 && Math.abs(vaseU.pos[1] - vy0) < 1e-6, 'undo restores dragged pos');
+  App.renderer.pick = origPick; App.renderer.ray = origRay;
+  click(btnMove);
+  assert(App.moveMode === false, 'move mode disabled');
+  console.log('  drag-to-move + undo — OK');
+
   // delete the star & vase so the demo box+cylinder remain
   var ids = [App.objects[3].id, App.objects[4].id];
   App.selectOnly(ids[0]); App.toggleSelect(ids[1]);
@@ -282,6 +315,9 @@ async function run() {
   click($('btn-save-proj'));
   var projKey = Object.keys(saved).filter(function (k) { return /\.json$/.test(k); })[0];
   assert(projKey, 'project saved');
+  delete saved[stlKey];
+  click($('btn-quick-stl'));
+  assert(saved[stlKey], 'quick STL button in topbar exports STL');
   var projText = Buffer.from(saved[projKey], 'base64').toString('utf8');
   var proj = JSON.parse(projText);
   assert.strictEqual(proj.objects.length, 1, 'project has 1 object');

@@ -17,6 +17,7 @@
     <div class="top-spacer"></div>
     <button id="btn-undo" class="tb icon" title="Отменить (Ctrl+Z)">↶</button>
     <button id="btn-redo" class="tb icon" title="Повторить (Ctrl+Y)">↷</button>
+    <button id="btn-quick-stl" class="tb" title="Скачать 3D-модель в STL">STL</button>
     <button id="btn-help" class="tb" title="Справка">?</button>
     <button id="btn-toggle-right" class="tb accent" title="Слайсер">Слайсер</button>
   </header>
@@ -116,13 +117,19 @@
           <label>Y<input id="pr-y" type="number" inputmode="decimal" step="1"></label>
           <label>Z<input id="pr-z" type="number" inputmode="decimal" step="1"></label>
         </div>
+        <div class="prop-group-title">Размер, мм</div>
+        <div class="vec3">
+          <label>X<input id="pr-w" type="number" inputmode="decimal" step="1" min="0.01"></label>
+          <label>Y<input id="pr-d" type="number" inputmode="decimal" step="1" min="0.01"></label>
+          <label>Z<input id="pr-h" type="number" inputmode="decimal" step="1" min="0.01"></label>
+        </div>
         <div class="prop-group-title">Поворот, °</div>
         <div class="vec3">
           <label>X<input id="pr-rx" type="number" inputmode="decimal" step="5"></label>
           <label>Y<input id="pr-ry" type="number" inputmode="decimal" step="5"></label>
           <label>Z<input id="pr-rz" type="number" inputmode="decimal" step="5"></label>
         </div>
-        <div class="prop-group-title">Масштаб</div>
+        <div class="prop-group-title">Масштаб (множитель)</div>
         <div class="vec3">
           <label>X<input id="pr-sx" type="number" inputmode="decimal" step="0.1"></label>
           <label>Y<input id="pr-sy" type="number" inputmode="decimal" step="0.1"></label>
@@ -134,6 +141,7 @@
           <button id="btn-dup" class="btn small">Дублировать</button>
           <button id="btn-del" class="btn small danger">Удалить</button>
         </div>
+        <p class="hint">Позиция X/Y — центр объекта на столе, Z — низ. Размер — в мм по осям объекта. Для перемещения мышью включите «Двигать» внизу.</p>
       </div>
     </section>
 
@@ -228,6 +236,7 @@
     <button class="btn small" data-view="top">Сверху</button>
     <button class="btn small" data-view="front">Спереди</button>
     <button class="btn small" data-view="right">Справа</button>
+    <button class="btn small" id="btn-move" title="Перетаскивание объектов по столу">✥ Двигать</button>
     <button class="btn small" id="btn-fit">Вписать</button>
     <button class="btn small active" id="btn-grid">Сетка</button>
     <button class="btn small active" id="btn-edges">Рёбра</button>
@@ -243,8 +252,12 @@
       <h2>WebCAD 3D — справка</h2>
       <p><b>Вращение:</b> левая кнопка мыши / один палец. <b>Панорама:</b> правая кнопка или Shift + левая / два пальца. <b>Масштаб:</b> колесо / щипок двумя пальцами.</p>
       <p><b>Выбор:</b> клик по объекту или по строке в списке «Объекты». Ctrl/Shift + клик — добавить/убрать из выбора.</p>
+      <p><b>Перемещение:</b> выберите объект → панель «Свойства» → «Позиция, мм» (X/Y — центр на столе, Z — низ объекта). Или включите кнопку «✥ Двигать» внизу и тяните объект по столу мышью/пальцем (работает отмена Ctrl+Z).</p>
+      <p><b>Размер:</b> выберите объект → «Свойства» → «Размер, мм» (X/Y/Z), либо «Масштаб». Поворот — «Поворот, °». «Применить» запекает поворот/масштаб в геометрию.</p>
+      <p><b>Скачать 3D-модель:</b> кнопка «STL» в верхней панели или «Файл» → «Экспорт STL» / «Экспорт OBJ» (экспортируются все видимые объекты в STL/OBJ, не G-code).</p>
       <p><b>Булевы операции:</b> выберите два объекта (A — цель, B — инструмент) и нажмите «Объединить», «Вычесть» (A − B) или «Пересечь».</p>
       <p><b>Слайсер:</b> задайте параметры печати и нажмите «Нарезать G-code». Модель автоматически центрируется на столе 220×220 мм и опускается на Z=0. Затем включите «Показать траектории» и двигайте ползунок слоёв. Кнопка «Скачать .gcode» сохранит файл.</p>
+      <p><b>Слои:</b> стенки (оранжевые) строятся на каждом слое, включая первый и последний; на нижних и верхних слоях дополнительно заполняется сплошная крышка/дно (голубая, «Слоёв крышки»), внутри — заполнение (синее).</p>
       <p><b>Форматы:</b> импорт STL (бинарный и ASCII), экспорт STL/OBJ, проект в JSON (автосохранение в localStorage).</p>
       <p><b>Ограничения слайсера:</b> без поддержек, один экструдер, стол 220×220 мм; до 200 000 треугольников на нарезку; булевы операции на очень больших сетках могут выполняться медленно.</p>
       <p class="hint">Сборка: WebGL 1 + WebAssembly (MVP) — совместимо со старыми Android WebView (Chrome 67+). Лицензия MIT.</p>

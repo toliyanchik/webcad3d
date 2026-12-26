@@ -304,6 +304,61 @@ static void build_loops(i32 ns) {
                 n--;
             }
         }
+        /* clean loop: drop duplicate / collinear points (they create
+           corner hooks in inward offsets and waste moves) */
+        {
+            i32 w = 0, r, changed;
+            for (r = 0; r < n; r++) {
+                f32 x = g_pts[(start + r) * 2], y = g_pts[(start + r) * 2 + 1];
+                if (w > 0) {
+                    f32 px = g_pts[(start + w - 1) * 2], py = g_pts[(start + w - 1) * 2 + 1];
+                    f32 dx = x - px, dy = y - py;
+                    if (dx * dx + dy * dy < 1e-8f) continue;
+                }
+                g_pts[(start + w) * 2] = x;
+                g_pts[(start + w) * 2 + 1] = y;
+                w++;
+            }
+            while (w > 1) {
+                f32 fx = g_pts[start * 2], fy = g_pts[start * 2 + 1];
+                f32 lx = g_pts[(start + w - 1) * 2], ly = g_pts[(start + w - 1) * 2 + 1];
+                f32 dx = lx - fx, dy = ly - fy;
+                if (dx * dx + dy * dy < 1e-8f) w--;
+                else break;
+            }
+            n = w;
+            changed = 1;
+            while (changed && n > 3) {
+                changed = 0;
+                r = 0;
+                while (r < n) {
+                    i32 ip = (r == 0) ? n - 1 : r - 1;
+                    i32 in = (r + 1 == n) ? 0 : r + 1;
+                    f32 ax = g_pts[(start + ip) * 2], ay = g_pts[(start + ip) * 2 + 1];
+                    f32 bx = g_pts[(start + r) * 2], by = g_pts[(start + r) * 2 + 1];
+                    f32 cx = g_pts[(start + in) * 2], cy = g_pts[(start + in) * 2 + 1];
+                    f32 e1x = bx - ax, e1y = by - ay;
+                    f32 e2x = cx - bx, e2y = cy - by;
+                    f32 cr = e1x * e2y - e1y * e2x;
+                    f32 dot = e1x * e2x + e1y * e2y;
+                    f32 l1 = fsqrt(e1x * e1x + e1y * e1y);
+                    f32 l2 = fsqrt(e2x * e2x + e2y * e2y);
+                    if (l1 < 1e-7f || l2 < 1e-7f || (fabsf_(cr) < 0.001f * l1 * l2 && dot > 0)) {
+                        i32 k;
+                        for (k = r; k < n - 1; k++) {
+                            g_pts[(start + k) * 2] = g_pts[(start + k + 1) * 2];
+                            g_pts[(start + k) * 2 + 1] = g_pts[(start + k + 1) * 2 + 1];
+                        }
+                        n--;
+                        g_npts--;
+                        changed = 1;
+                        if (r >= n) r = 0;
+                        continue;
+                    }
+                    r++;
+                }
+            }
+        }
         if (n >= 3 && g_nloops < MAX_LOOPS) {
             f32 a = loop_area2(start, n);
             if (fabsf_(a) > 0.00002f) {

@@ -43,6 +43,7 @@
     previewData: null, previewLayer: 0, previewOn: false, previewPlaying: false, playTimer: null,
     gcode: null, sliceInfo: null,
     fileMode: null,
+    moveMode: false,
     _renderQueued: false,
     _pendingSnap: null,
     _toastTimer: null
@@ -771,6 +772,57 @@
     $('pr-sx').value = +ob.scale[0].toFixed(3);
     $('pr-sy').value = +ob.scale[1].toFixed(3);
     $('pr-sz').value = +ob.scale[2].toFixed(3);
+    var bs = baseSize(ob);
+    $('pr-w').value = +(bs[0] * ob.scale[0]).toFixed(2);
+    $('pr-d').value = +(bs[1] * ob.scale[1]).toFixed(2);
+    $('pr-h').value = +(bs[2] * ob.scale[2]).toFixed(2);
+  }
+
+  /* untransformed mesh size along local axes (mm) */
+  function baseSize(ob) {
+    var b = ob.mesh.bbox || [0, 0, 0, 1, 1, 1];
+    return [
+      Math.max(1e-4, b[3] - b[0]),
+      Math.max(1e-4, b[4] - b[1]),
+      Math.max(1e-4, b[5] - b[2])
+    ];
+  }
+
+  /* edit size in mm -> scale = size / base size (per local axis) */
+  function bindPropSize(id, axis) {
+    var el = $(id);
+    var scaleIds = ['pr-sx', 'pr-sy', 'pr-sz'];
+    function applyVal(ob, v) {
+      if (!(v > 0.01)) return false;
+      var bs = baseSize(ob);
+      ob.scale[axis] = Math.max(1e-4, v / bs[axis]);
+      var sib = $(scaleIds[axis]);
+      if (sib) sib.value = +ob.scale[axis].toFixed(3);
+      return true;
+    }
+    on(el, 'focus', function () {
+      if (getSelectedObjects().length === 1) App._pendingSnap = captureState();
+    });
+    on(el, 'input', function () {
+      var sel = getSelectedObjects();
+      if (sel.length !== 1) return;
+      var v = parseFloat(String(el.value).replace(',', '.'));
+      if (!isFinite(v)) return;
+      if (applyVal(sel[0], v)) {
+        updateMatrix(sel[0]);
+        requestRender();
+      }
+    });
+    on(el, 'change', function () {
+      var sel = getSelectedObjects();
+      if (sel.length !== 1) { App._pendingSnap = null; return; }
+      var v = parseFloat(String(el.value).replace(',', '.'));
+      if (isFinite(v)) applyVal(sel[0], v);
+      if (sel.length === 1) updateMatrix(sel[0]);
+      pushPendingSnapshot();
+      invalidateSlice();
+      afterSceneChange(true);
+    });
   }
 
   function bindPropNumber(id, apply) {
@@ -865,6 +917,9 @@
     bindPropNumber('pr-sx', function (ob, v) { ob.scale[0] = Math.abs(v) < 1e-4 ? 1e-4 : v; });
     bindPropNumber('pr-sy', function (ob, v) { ob.scale[1] = Math.abs(v) < 1e-4 ? 1e-4 : v; });
     bindPropNumber('pr-sz', function (ob, v) { ob.scale[2] = Math.abs(v) < 1e-4 ? 1e-4 : v; });
+    bindPropSize('pr-w', 0);
+    bindPropSize('pr-d', 1);
+    bindPropSize('pr-h', 2);
     on($('pr-name'), 'focus', function () {
       if (getSelectedObjects().length === 1) App._pendingSnap = captureState();
     });
@@ -891,6 +946,7 @@
     on($('btn-open-proj'), 'click', function () { pickFile('.json,application/json', 'project'); });
     on($('btn-export-stl'), 'click', exportSTL);
     on($('btn-export-obj'), 'click', exportOBJ);
+    on($('btn-quick-stl'), 'click', exportSTL);
     on($('btn-save-proj'), 'click', App.saveProject);
     on($('btn-clear'), 'click', clearScene);
     on($('file-input'), 'change', function (e) {
@@ -907,6 +963,13 @@
         requestRender();
       });
     }
+    on($('btn-move'), 'click', function () {
+      App.moveMode = !App.moveMode;
+      this.className = 'btn small' + (App.moveMode ? ' active' : '');
+      if (App.canvas) App.canvas.style.cursor = App.moveMode ? 'move' : '';
+      if (App.moveMode) toast('Режим перемещения: тяните объект по столу (X/Y)');
+      requestRender();
+    });
     on($('btn-fit'), 'click', fitView);
     on($('btn-grid'), 'click', function () {
       App.renderer.showGrid = !App.renderer.showGrid;
@@ -1112,8 +1175,8 @@
 
   function bindCanvas() {
     var canvas = App.canvas;
-    var ptr = { down: false, button: 0, x: 0, y: 0, startX: 0, startY: 0, moved: false, mode: 'orbit' };
-    var touch = { active: false, multi: false, moved: false, x: 0, y: 0, startX: 0, startY: 0, t0: 0, pinch: false, dist: 0, cx: 0, cy: 0 };
+    var ptr = { down: false, button: 0, x: 0, y: 0, startX: 0, startY: 0, moved: false, mode: 'orbit', drag: null };
+    var touch = { active: false, multi: false, moved: false, x: 0, y: 0, startX: 0, startY: 0, t0: 0, pinch: false, dist: 0, cx: 0, cy: 0, drag: null };
 
     function handlePick(clientX, clientY, additive) {
       var rect = canvas.getBoundingClientRect();
@@ -1128,6 +1191,64 @@
       }
     }
 
+    /* --- drag-to-move (XY plane through the object origin) --- */
+    function canvasPt(clientX, clientY) {
+      var rect = canvas.getBoundingClientRect();
+      return { x: clientX - rect.left, y: clientY - rect.top };
+    }
+    function rayToPlane(sx, sy, planeZ) {
+      var r = App.renderer.ray(sx, sy);
+      if (!r || Math.abs(r.d[2]) < 1e-6) return null;
+      var t = (planeZ - r.o[2]) / r.d[2];
+      if (!isFinite(t)) return null;
+      return [r.o[0] + r.d[0] * t, r.o[1] + r.d[1] * t];
+    }
+    function findObject(id) {
+      var i;
+      for (i = 0; i < App.objects.length; i++) if (App.objects[i].id === id) return App.objects[i];
+      return null;
+    }
+    function beginDrag(clientX, clientY) {
+      if (!App.moveMode) return null;
+      var p = canvasPt(clientX, clientY);
+      var id = App.renderer.pick(p.x, p.y, App.objects);
+      if (id < 0 || id === undefined) return null;
+      var ob = findObject(id);
+      if (!ob) return null;
+      if (App.selected.indexOf(id) < 0) App.selectOnly(id);
+      var w = rayToPlane(p.x, p.y, ob.pos[2]);
+      if (!w) return null;
+      App._pendingSnap = captureState();
+      return { ob: ob, planeZ: ob.pos[2], last: w, moved: false };
+    }
+    function updateDrag(drag, clientX, clientY) {
+      var p = canvasPt(clientX, clientY);
+      var w = rayToPlane(p.x, p.y, drag.planeZ);
+      if (!w) return;
+      var dx = w[0] - drag.last[0], dy = w[1] - drag.last[1];
+      drag.last = w;
+      if (Math.abs(dx) + Math.abs(dy) < 1e-6) return;
+      drag.moved = true;
+      drag.ob.pos[0] += dx;
+      drag.ob.pos[1] += dy;
+      updateMatrix(drag.ob);
+      var ix = $('pr-x'), iy = $('pr-y');
+      if (ix) ix.value = +drag.ob.pos[0].toFixed(3);
+      if (iy) iy.value = +drag.ob.pos[1].toFixed(3);
+      requestRender();
+    }
+    function endDrag(drag) {
+      if (!drag) return;
+      if (drag.moved) {
+        pushPendingSnapshot();
+        invalidateSlice();
+        afterSceneChange(true);
+        setStatus('Перемещено: X ' + drag.ob.pos[0].toFixed(1) + ' · Y ' + drag.ob.pos[1].toFixed(1) + ' мм');
+      } else {
+        App._pendingSnap = null;
+      }
+    }
+
     on(canvas, 'mousedown', function (e) {
       ptr.down = true;
       ptr.button = e.button;
@@ -1135,6 +1256,11 @@
       ptr.x = e.clientX; ptr.y = e.clientY;
       ptr.startX = e.clientX; ptr.startY = e.clientY;
       ptr.moved = false;
+      ptr.drag = null;
+      if (e.button === 0 && !e.shiftKey && App.moveMode) {
+        var d = beginDrag(e.clientX, e.clientY);
+        if (d) { ptr.mode = 'drag'; ptr.drag = d; }
+      }
       e.preventDefault();
     });
     on(global, 'mousemove', function (e) {
@@ -1142,6 +1268,10 @@
       var dx = e.clientX - ptr.x, dy = e.clientY - ptr.y;
       ptr.x = e.clientX; ptr.y = e.clientY;
       if (Math.abs(e.clientX - ptr.startX) + Math.abs(e.clientY - ptr.startY) > 4) ptr.moved = true;
+      if (ptr.mode === 'drag' && ptr.drag) {
+        updateDrag(ptr.drag, e.clientX, e.clientY);
+        return;
+      }
       if (ptr.moved) {
         if (ptr.mode === 'orbit') App.renderer.orbit(dx, dy);
         else App.renderer.pan(dx, dy);
@@ -1151,6 +1281,13 @@
     on(global, 'mouseup', function (e) {
       if (!ptr.down) return;
       ptr.down = false;
+      if (ptr.mode === 'drag') {
+        var drag = ptr.drag;
+        ptr.drag = null;
+        ptr.mode = 'orbit';
+        endDrag(drag);
+        return;
+      }
       if (!ptr.moved && ptr.button === 0) {
         handlePick(e.clientX, e.clientY, e.ctrlKey || e.metaKey || e.shiftKey);
       }
@@ -1172,10 +1309,16 @@
       e.preventDefault();
       if (e.touches.length === 1) {
         touch.active = true; touch.multi = false; touch.moved = false; touch.pinch = false;
+        touch.drag = null;
         touch.x = e.touches[0].clientX; touch.y = e.touches[0].clientY;
         touch.startX = touch.x; touch.startY = touch.y;
         touch.t0 = Date.now();
+        if (App.moveMode) {
+          var td = beginDrag(touch.x, touch.y);
+          if (td) touch.drag = td;
+        }
       } else if (e.touches.length >= 2) {
+        if (touch.drag) { endDrag(touch.drag); touch.drag = null; }
         touch.active = false; touch.multi = true; touch.moved = true;
         touch.pinch = true;
         touch.dist = tdist(e.touches);
@@ -1203,6 +1346,11 @@
         var dx = x - touch.x, dy = y - touch.y;
         touch.x = x; touch.y = y;
         if (Math.abs(x - touch.startX) + Math.abs(y - touch.startY) > 6) touch.moved = true;
+        if (touch.drag) {
+          touch.moved = true;
+          updateDrag(touch.drag, x, y);
+          return;
+        }
         if (touch.moved) {
           App.renderer.orbit(dx, dy);
           requestRender();
@@ -1212,6 +1360,13 @@
     on(canvas, 'touchend', function (e) {
       e.preventDefault();
       if (e.touches.length === 0) {
+        if (touch.drag) {
+          var tdrag = touch.drag;
+          touch.drag = null;
+          touch.active = false; touch.multi = false; touch.pinch = false;
+          endDrag(tdrag);
+          return;
+        }
         if (touch.active && !touch.multi && !touch.moved && (Date.now() - touch.t0) < 450) {
           var t = e.changedTouches && e.changedTouches[0];
           if (t) handlePick(t.clientX, t.clientY, false);
@@ -1224,6 +1379,7 @@
       }
     }, { passive: false });
     on(canvas, 'touchcancel', function () {
+      if (touch.drag) { endDrag(touch.drag); touch.drag = null; }
       touch.active = false; touch.multi = false; touch.pinch = false;
     });
   }

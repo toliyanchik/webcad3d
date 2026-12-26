@@ -116,6 +116,35 @@ function testBox() {
     assert(minX > -10.05 && maxX < 10.05, 'X bounds ' + minX + '..' + maxX);
     assert(minY > -10.05 && maxY < 10.05, 'Y bounds ' + minY + '..' + maxY);
     assert(Math.abs(maxZ - 10) < 0.01, 'final Z ' + maxZ);
+    /* bottom and top skin layers must still contain perimeter walls */
+    var layerTypes = {}, curLayer = -1, curType2 = '';
+    var glines = r.gcode.split('\n');
+    for (var gi = 0; gi < glines.length; gi++) {
+      var gl = glines[gi].trim();
+      if (gl.indexOf(';LAYER:') === 0) { curLayer = parseInt(gl.slice(7), 10); layerTypes[curLayer] = {}; }
+      else if (gl.indexOf(';TYPE:') === 0) { curType2 = gl.slice(6); }
+      else if (curLayer >= 0 && gl.indexOf('G1 ') === 0 && gl.indexOf(' E') > 0 && curType2) {
+        layerTypes[curLayer][curType2] = (layerTypes[curLayer][curType2] || 0) + 1;
+      }
+    }
+    var lastL = r.layers - 1;
+    assert(layerTypes[0]['WALL-OUTER'] >= 4 && layerTypes[0]['WALL-INNER'] >= 4, 'bottom layer has perimeter walls');
+    assert(layerTypes[0]['SKIN'] > 0, 'bottom layer has solid skin');
+    assert(layerTypes[lastL]['WALL-OUTER'] >= 4 && layerTypes[lastL]['WALL-INNER'] >= 4, 'top layer has perimeter walls');
+    assert(layerTypes[lastL]['SKIN'] > 0, 'top layer has solid skin');
+    /* inner perimeter must stay cleanly inside outer wall (no corner spikes / hooks) */
+    var maxInner = 0;
+    curLayer = -1; curType2 = '';
+    for (gi = 0; gi < glines.length; gi++) {
+      var g2 = glines[gi].trim();
+      if (g2.indexOf(';TYPE:') === 0) curType2 = g2.slice(6);
+      if (curLayer > 1) break;
+      if (curType2 !== 'WALL-INNER' || g2.indexOf('G1 ') !== 0) continue;
+      var mx = g2.match(/X(-?\d*\.?\d+)/), my = g2.match(/Y(-?\d*\.?\d+)/);
+      if (mx) maxInner = Math.max(maxInner, Math.abs(parseFloat(mx[1])));
+      if (my) maxInner = Math.max(maxInner, Math.abs(parseFloat(my[1])));
+    }
+    assert(maxInner < 9.5, 'clean inner wall offset (no corner hooks): max=' + maxInner);
     // extruded volume should be close to a solid 20x20x10 cube (minus infill holes ~20%)
     var vol = 0;
     for (i = 0; i < s.moves.length; i++) {
