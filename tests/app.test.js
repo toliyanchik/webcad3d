@@ -701,6 +701,19 @@ async function run() {
   assert(App.snapMove === true, 'snap back on');
   console.log('  snap toggle — OK');
 
+  // 9) phone reachability: every tool button lives in the left drawer (no keyboard needed)
+  var leftPanel = $('panel-left');
+  ['btn-move', 'btn-measure', 'btn-snap', 'btn-ortho', 'chk-section', 'sec-pos',
+   'btn-arr-linear', 'btn-arr-radial'].forEach(function (id) {
+    var el = $(id);
+    assert(el, id + ' exists');
+    assert(leftPanel.contains(el), id + ' is inside #panel-left (touch reachable)');
+  });
+  assert(doc.querySelectorAll('[data-mirror]').length === 3, '3 mirror buttons in panel');
+  assert(!$('viewbar').contains($('btn-move')), 'move button moved out of hidden-scroll viewbar');
+  assert($('viewbar').contains(doc.querySelector('[data-view="iso"]')), 'view buttons stay in viewbar');
+  console.log('  phone-reachable tool buttons in left drawer — OK');
+
   console.log('app.test.js: ALL TESTS PASSED');
 }
 

@@ -262,11 +262,11 @@ body.hide-right #viewbar { right: auto; }
   #panel-left { transform: translateX(-104%); display: flex; flex-direction: column; }
   #panel-left > .sect { flex: 0 0 auto; }
   .sect-create { order: 1; }
-  .sect-objects { order: 2; }
-  .sect-props { order: 3; }
-  .sect-bool { order: 4; }
-  .sect-ops { order: 5; }
-  .sect-view { order: 6; }
+  .sect-tools { order: 2; }
+  .sect-objects { order: 3; }
+  .sect-props { order: 4; }
+  .sect-bool { order: 5; }
+  .sect-ops { order: 6; }
   .sect-sketch { order: 7; }
   .sect-revolve { order: 8; }
   .sect-file { order: 9; }
@@ -275,10 +275,10 @@ body.hide-right #viewbar { right: auto; }
   body.right-open #panel-right { transform: translateX(0); }
   #viewbar {
     left: 8px; right: 8px; bottom: 28px; max-width: none;
-    flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch;
-    justify-content: flex-start;
+    flex-wrap: wrap; overflow: visible; justify-content: center;
+    padding: 3px;
   }
-  #viewbar .btn { flex: 0 0 auto; padding: 8px 10px; font-size: 12px; min-height: 38px; white-space: nowrap; }
+  #viewbar .btn { flex: 0 0 auto; padding: 7px 9px; font-size: 12px; min-height: 36px; white-space: nowrap; }
   body.hide-left #panel-left { display: flex; }
   body.hide-right #panel-right { display: block; }
   body.hide-left #viewbar, body.hide-right #viewbar { left: 8px; right: 8px; }

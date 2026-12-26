@@ -36,6 +36,32 @@
       </div>
     </section>
 
+    <section class="sect sect-tools">
+      <h3>Инструменты</h3>
+      <div class="btn-grid two">
+        <button class="btn small" id="btn-move" title="Перетаскивание объектов по столу">✥ Двигать</button>
+        <button class="btn small" id="btn-measure" title="Измерить расстояние между двумя точками">Измерить</button>
+      </div>
+      <div class="btn-grid two">
+        <button class="btn small active" id="btn-snap" title="Привязка перемещения к 1 мм">Шаг 1 мм</button>
+        <button class="btn small" id="btn-ortho" title="Ортографическая / перспективная проекция">Орто</button>
+      </div>
+      <label class="check-line"><input id="chk-section" type="checkbox"> <span>Сечение плоскостью</span></label>
+      <div class="row">
+        <label for="sec-axis">Ось сечения</label>
+        <select id="sec-axis">
+          <option value="0">X</option>
+          <option value="1">Y</option>
+          <option value="2">Z</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="sec-pos" id="sec-label">Сечение</label>
+        <input id="sec-pos" type="range" min="-220" max="220" step="1" value="0">
+      </div>
+      <p class="hint">Отсекает часть модели плоскостью, чтобы увидеть внутреннее устройство (стенки, каналы).</p>
+    </section>
+
     <section class="sect sect-sketch">
       <h3>Эскиз → выдавливание</h3>
       <div class="row">
@@ -185,24 +211,6 @@
       </div>
     </section>
 
-    <section class="sect sect-view">
-      <h3>Вид и сечение</h3>
-      <label class="check-line"><input id="chk-section" type="checkbox"> <span>Сечение плоскостью</span></label>
-      <div class="row">
-        <label for="sec-axis">Ось сечения</label>
-        <select id="sec-axis">
-          <option value="0">X</option>
-          <option value="1">Y</option>
-          <option value="2">Z</option>
-        </select>
-      </div>
-      <div class="row">
-        <label for="sec-pos" id="sec-label">Сечение</label>
-        <input id="sec-pos" type="range" min="-220" max="220" step="1" value="0">
-      </div>
-      <p class="hint">Отсекает часть модели плоскостью, чтобы увидеть внутреннее устройство (стенки, каналы).</p>
-    </section>
-
     <section class="sect sect-file">
       <h3>Файл</h3>
       <div class="btn-grid two">
@@ -294,10 +302,6 @@
     <button class="btn small" data-view="top">Сверху</button>
     <button class="btn small" data-view="front">Спереди</button>
     <button class="btn small" data-view="right">Справа</button>
-    <button class="btn small" id="btn-move" title="Перетаскивание объектов по столу">✥ Двигать</button>
-    <button class="btn small active" id="btn-snap" title="Привязка перемещения к 1 мм">Шаг 1 мм</button>
-    <button class="btn small" id="btn-measure" title="Измерить расстояние между двумя точками">Измерить</button>
-    <button class="btn small" id="btn-ortho" title="Ортографическая / перспективная проекция">Орто</button>
     <button class="btn small" id="btn-fit">Вписать</button>
     <button class="btn small active" id="btn-grid">Сетка</button>
     <button class="btn small active" id="btn-edges">Рёбра</button>
@@ -313,7 +317,7 @@
       <h2>WebCAD 3D — справка</h2>
       <p><b>Вращение:</b> левая кнопка мыши / один палец. <b>Панорама:</b> правая кнопка или Shift + левая / два пальца. <b>Масштаб:</b> колесо / щипок двумя пальцами.</p>
       <p><b>С нуля:</b> «＋ Новый пустой проект» очищает сцену (отменяется кнопкой ↶). Добавляйте тела: Бокс, Цилиндр, Конус, Сфера, Тор, эскизы (прямоугольник, круг, многоугольник, звезда) с выдавливанием, тела вращения. Затем меняйте размер/позицию, дублируйте и объединяйте булевыми операциями — так можно собрать тест-модель для 3D-принтера.</p>
-      <p><b>Профессиональные инструменты:</b> линейный и круговой массив копий, зеркальное отражение по X/Y/Z, сечение плоскостью (вид и сечение), ортографическая проекция (кнопка «Орто»), измерение расстояния между двумя точками на поверхности модели («Измерить»), привязка перемещения к 1 мм («Шаг 1 мм»). В «Свойствах» показываются габариты, объём, площадь поверхности, масса PLA и число треугольников.</p>
+      <p><b>Профессиональные инструменты</b> (раздел «Инструменты» в левой панели): «✥ Двигать» — перетаскивание по столу, «Измерить» — расстояние между двумя точками на поверхности, «Шаг 1 мм» — привязка перемещения, «Орто» — ортографическая проекция, «Сечение плоскостью» — разрез по X/Y/Z. Массивы и отражение — в разделе «Массив и отражение». В «Свойствах» показываются габариты, объём, площадь поверхности, масса PLA и число треугольников. Клавиши G (двигать), M (измерить), Esc — только для компьютера, на телефоне те же действия есть кнопками.</p>
       <p><b>Выбор и копирование:</b> клик по объекту или строке списка «Объекты». Кнопка «⧉» в строке объекта (или «Дублировать» в «Свойствах») создаёт копию со сдвигом. Ctrl/Shift + клик добавляет к выбору; на телефоне включите «☑ Выбор нескольких объектов» и отмечайте строки (порядок = A, B, C).</p>
       <p><b>Перемещение:</b> выберите объект → панель «Свойства» → «Позиция, мм»: поля X/Y/Z или ползунки под ними (X/Y — центр на столе ±220 мм, Z — низ объекта). Или включите кнопку «✥ Двигать» внизу и тяните объект по столу мышью/пальцем (клавиша G; привязка 1 мм — кнопка «Шаг 1 мм»).</p>
       <p><b>Размер:</b> выберите объект → «Свойства» → «Размер, мм»: поля X/Y/Z или ползунки под ними (мм). Также есть «Масштаб». Поворот — «Поворот, °». «Применить» запекает поворот/масштаб в геометрию.</p>

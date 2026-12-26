@@ -1248,7 +1248,7 @@
       })(els[i]);
     }
     if (isMobile()) {
-      var collapsed = ['sect-sketch', 'sect-revolve', 'sect-ops', 'sect-view', 'sect-file'];
+      var collapsed = ['sect-sketch', 'sect-revolve', 'sect-file'];
       for (i = 0; i < collapsed.length; i++) {
         var secs = document.querySelectorAll('.' + collapsed[i]);
         for (var si = 0; si < secs.length; si++) secs[si].classList.add('collapsed');
