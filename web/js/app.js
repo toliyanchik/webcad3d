@@ -522,8 +522,7 @@
     App.selected = [ob.id];
     App.syncSelection();
     commit();
-    if (isMobile()) closeDrawers();
-    if (wasEmpty || isMobile()) fitView();
+    if (wasEmpty || !isMobile()) fitView();
     setStatus('Создано: ' + ob.name);
   }
 
@@ -540,13 +539,13 @@
     else poly = CAD.mesh.shapes.star(a / 2, b / 2, n);
     var mesh = CAD.mesh.extrude(poly, h);
     if (!mesh.count) { toast('Не удалось построить эскиз'); return; }
+    var wasEmpty = App.objects.length === 0;
     snapshot();
     var ob = addObject('Эскиз', mesh);
     App.selected = [ob.id];
     App.syncSelection();
     commit();
-    if (isMobile()) closeDrawers();
-    fitView();
+    if (wasEmpty || !isMobile()) fitView();
     setStatus('Создано: ' + ob.name);
   }
 
@@ -570,13 +569,13 @@
     }
     var mesh = CAD.mesh.revolve(p, 48, { noCapBottom: true, noCapTop: true });
     if (!mesh.count) { toast('Не удалось построить тело вращения'); return; }
+    var wasEmpty = App.objects.length === 0;
     snapshot();
     var ob = addObject(name, mesh);
     App.selected = [ob.id];
     App.syncSelection();
     commit();
-    if (isMobile()) closeDrawers();
-    fitView();
+    if (wasEmpty || !isMobile()) fitView();
     setStatus('Создано: ' + ob.name);
   }
 
@@ -625,7 +624,6 @@
     App.selected = [A.id];
     App.syncSelection();
     commit();
-    if (isMobile()) closeDrawers();
     toast(BOOL_NAMES[op] + ' (' + sel.length + ' объектов): ' + (curMesh.count / 3) + ' треугольников');
   }
 
@@ -693,7 +691,6 @@
     App.selected = newIds;
     App.syncSelection();
     commit();
-    if (isMobile()) closeDrawers();
     toast('Создано копий: ' + newIds.length);
   }
 
@@ -740,7 +737,6 @@
     App.selected = newIds;
     App.syncSelection();
     commit();
-    if (isMobile()) closeDrawers();
     toast((kind === 'radial' ? 'Круговой массив' : 'Линейный массив') + ': добавлено копий ' + newIds.length);
   }
 
@@ -765,7 +761,6 @@
       updateMatrix(ob);
     }
     commit();
-    if (isMobile()) closeDrawers();
     toast('Отражено по оси ' + 'XYZ'.charAt(axis));
   }
 
@@ -778,7 +773,6 @@
     App.nextId = 1;
     App.syncSelection();
     commit();
-    if (isMobile()) closeDrawers();
     fitView();
     toast('Новый пустой проект — добавляйте тела');
   }

@@ -714,6 +714,26 @@ async function run() {
   assert($('viewbar').contains(doc.querySelector('[data-view="iso"]')), 'view buttons stay in viewbar');
   console.log('  phone-reachable tool buttons in left drawer — OK');
 
+  // 10) mobile drawer stays open after actions (no need to reopen it each time) and auto-fit doesn't jump
+  var prevInnerW = win.innerWidth;
+  Object.defineProperty(win, 'innerWidth', { value: 390, configurable: true, writable: true });
+  click($('btn-toggle-left'));
+  assert(doc.body.classList.contains('left-open'), 'left drawer opened on mobile');
+  var beforeMobileAdd = App.objects.length;
+  var fitCalls = 0;
+  var origFit = App.renderer.fit;
+  App.renderer.fit = function () { fitCalls++; return origFit.apply(this, arguments); };
+  click(doc.querySelector('[data-prim="box"]'));
+  assert.strictEqual(App.objects.length, beforeMobileAdd + 1, 'primitive added on mobile');
+  assert(doc.body.classList.contains('left-open'), 'drawer stays open after adding primitive');
+  assert.strictEqual(fitCalls, 0, 'view not auto-reset when adding to non-empty scene on mobile');
+  click($('btn-dup'));
+  assert(doc.body.classList.contains('left-open'), 'drawer stays open after duplicate');
+  App.renderer.fit = origFit;
+  doc.body.classList.remove('left-open');
+  Object.defineProperty(win, 'innerWidth', { value: prevInnerW, configurable: true, writable: true });
+  console.log('  mobile drawer stays open + no view jump — OK');
+
   console.log('app.test.js: ALL TESTS PASSED');
 }
 
