@@ -12,6 +12,53 @@
   <canvas id="viewport" aria-label="3D вид"></canvas>
   <div id="measure-info" class="measure-info hidden"></div>
 
+  <div id="obj-popup" class="obj-popup hidden" role="dialog" aria-label="Настройки объекта">
+    <div class="pop-head">
+      <span id="pop-title">Объект</span>
+      <button id="pop-close" class="pop-x" title="Закрыть настройки" aria-label="Закрыть">×</button>
+    </div>
+    <div class="pop-tabs">
+      <button class="pop-tab active" data-pop-tab="size">Размер</button>
+      <button class="pop-tab" data-pop-tab="pos">Позиция</button>
+      <button class="pop-tab" data-pop-tab="rot">Поворот</button>
+      <button class="pop-tab" data-pop-tab="hole">Отверстие</button>
+    </div>
+    <div class="pop-body">
+      <div class="pop-pane" data-pop-pane="size">
+        <label class="pop-slider"><span>Ширина X</span><b id="pop-w-v">30</b><input id="pop-w" type="range" min="0.5" max="100" step="0.5"></label>
+        <label class="pop-slider"><span>Глубина Y</span><b id="pop-d-v">30</b><input id="pop-d" type="range" min="0.5" max="100" step="0.5"></label>
+        <label class="pop-slider"><span>Высота Z</span><b id="pop-h-v">20</b><input id="pop-h" type="range" min="0.5" max="100" step="0.5"></label>
+      </div>
+      <div class="pop-pane hidden" data-pop-pane="pos">
+        <label class="pop-slider"><span>Позиция X</span><b id="pop-x-v">0</b><input id="pop-x" type="range" min="-220" max="220" step="0.5"></label>
+        <label class="pop-slider"><span>Позиция Y</span><b id="pop-y-v">0</b><input id="pop-y" type="range" min="-220" max="220" step="0.5"></label>
+        <label class="pop-slider"><span>Позиция Z</span><b id="pop-z-v">0</b><input id="pop-z" type="range" min="-50" max="220" step="0.5"></label>
+      </div>
+      <div class="pop-pane hidden" data-pop-pane="rot">
+        <label class="pop-slider"><span>Поворот X</span><b id="pop-rx-v">0°</b><input id="pop-rx" type="range" min="0" max="360" step="5"></label>
+        <label class="pop-slider"><span>Поворот Y</span><b id="pop-ry-v">0°</b><input id="pop-ry" type="range" min="0" max="360" step="5"></label>
+        <label class="pop-slider"><span>Поворот Z</span><b id="pop-rz-v">0°</b><input id="pop-rz" type="range" min="0" max="360" step="5"></label>
+      </div>
+      <div class="pop-pane hidden" data-pop-pane="hole">
+        <label class="pop-slider"><span>Ø отверстия, мм</span><b id="pop-hole-d-v">6</b><input id="pop-hole-d" type="range" min="0.5" max="60" step="0.5" value="6"></label>
+        <label class="pop-slider"><span>Глубина, мм</span><b id="pop-hole-depth-v">0</b><input id="pop-hole-depth" type="range" min="0" max="100" step="1" value="0"></label>
+        <button id="pop-drill" class="btn small full" title="Просверлить отверстие; глубина 0 — насквозь">🕳 Просверлить отверстие</button>
+        <p class="hint">Глубина 0 — насквозь. Отверстие по центру выбранного тела.</p>
+      </div>
+    </div>
+    <div class="pop-actions">
+      <button class="btn small" data-pop-rot="0" title="Повернуть на 90° вокруг X">↻X</button>
+      <button class="btn small" data-pop-rot="1" title="Повернуть на 90° вокруг Y">↻Y</button>
+      <button class="btn small" data-pop-rot="2" title="Повернуть на 90° вокруг Z">↻Z</button>
+      <button id="pop-dup" class="btn small" title="Дублировать">⧉</button>
+      <button id="pop-del" class="btn small danger" title="Удалить">🗑</button>
+    </div>
+    <div class="pop-foot">
+      <button id="pop-center" class="btn small" title="Поставить в центр стола">◎ В центр</button>
+      <button id="pop-bed" class="btn small" title="Опустить на стол">⬇ На стол</button>
+    </div>
+  </div>
+
   <header id="topbar">
     <button id="btn-toggle-left" class="tb icon" title="Модель">☰</button>
     <div class="brand">WebCAD<span class="brand-accent">3D</span></div>
@@ -36,6 +83,24 @@
       </div>
     </section>
 
+    <section class="sect sect-2d">
+      <h3>2D-моделирование (все стороны)</h3>
+      <div class="btn-grid three">
+        <button class="btn small" data-view="top">Сверху</button>
+        <button class="btn small" data-view="bottom">Снизу</button>
+        <button class="btn small" data-view="front">Спереди</button>
+        <button class="btn small" data-view="back">Сзади</button>
+        <button class="btn small" data-view="left">Слева</button>
+        <button class="btn small" data-view="right">Справа</button>
+      </div>
+      <div class="btn-grid two">
+        <button id="btn-click-move" class="btn small active" title="Клик по сетке/модели переносит выбранное тело">📍 Клик: перенести</button>
+        <button id="btn-click-size" class="btn small" title="Клик задаёт размер тела по двум осям вида">📐 Клик: размер</button>
+      </div>
+      <button id="btn-place-prim" class="btn small full" title="Кликните по сетке — в этом месте появится бокс">＋ Ставить бокс кликом по сетке</button>
+      <p class="hint">2D-вид включает ортографию и рабочую сетку. Клик по сетке переносит выбранное тело (или ставит новый бокс, если ничего не выбрано), клик по модели — ставит выбранное на поверхность. «Клик: размер» — растянуть тело до точки клика. Ползунки — в окошке у объекта.</p>
+    </section>
+
     <section class="sect sect-library">
       <h3>Мои модели</h3>
       <div class="row">
@@ -51,9 +116,13 @@
     <section class="sect sect-quick">
       <h3>Быстрые операции</h3>
       <div class="prop-group-title">Отверстие в выбранном теле (по центру)</div>
-      <div class="vec3">
-        <label>Ø, мм<input id="hole-d" type="number" inputmode="decimal" step="0.5" min="0.5" value="6"></label>
-        <label>Глубина, мм<input id="hole-depth" type="number" inputmode="decimal" step="1" min="0" value="0"></label>
+      <div class="row">
+        <label for="hole-d">Ø, мм: <b id="hole-d-v">6</b></label>
+        <input id="hole-d" type="range" min="0.5" max="60" step="0.5" value="6">
+      </div>
+      <div class="row">
+        <label for="hole-depth">Глубина, мм: <b id="hole-depth-v">0</b></label>
+        <input id="hole-depth" type="range" min="0" max="100" step="1" value="0">
       </div>
       <button id="btn-hole" class="btn small full" title="Вырезать цилиндрическое отверстие; глубина 0 — насквозь">Просверлить отверстие</button>
       <div class="prop-group-title">Поворот выбранного на 90°</div>
@@ -334,7 +403,10 @@
   <div id="viewbar">
     <button class="btn small" data-view="iso">Изо</button>
     <button class="btn small" data-view="top">Сверху</button>
+    <button class="btn small" data-view="bottom">Снизу</button>
     <button class="btn small" data-view="front">Спереди</button>
+    <button class="btn small" data-view="back">Сзади</button>
+    <button class="btn small" data-view="left">Слева</button>
     <button class="btn small" data-view="right">Справа</button>
     <button class="btn small" id="btn-fit">Вписать</button>
     <button class="btn small active" id="btn-grid">Сетка</button>
@@ -351,6 +423,8 @@
       <h2>WebCAD 3D — справка</h2>
       <p><b>Вращение:</b> левая кнопка мыши / один палец. <b>Панорама:</b> правая кнопка или Shift + левая / два пальца. <b>Масштаб:</b> колесо / щипок двумя пальцами.</p>
       <p><b>С нуля:</b> «＋ Новый пустой проект» очищает сцену (отменяется кнопкой ↶). Добавляйте тела: Бокс, Цилиндр, Конус, Сфера, Тор, эскизы (прямоугольник, круг, многоугольник, звезда) с выдавливанием, тела вращения. Затем меняйте размер/позицию, дублируйте и объединяйте булевыми операциями — так можно собрать тест-модель для 3D-принтера.</p>
+      <p><b>2D-моделирование:</b> раздел «2D-моделирование (все стороны)» или кнопки видов внизу — Сверху, Снизу, Спереди, Сзади, Слева, Справа. Вид автоматически включает ортографию и рабочую сетку. В 2D-виде: «📍 Клик: перенести» — клик по сетке переносит выбранное тело (если ничего не выбрано — ставит новый бокс в точку клика), клик по модели ставит выбранное на её поверхность; «📐 Клик: размер» — клик по сетке/модели задаёт ширину и глубину (или ширину и высоту, в зависимости от вида) по расстоянию от центра/основания тела; «＋ Ставить бокс кликом» — каждый клик по сетке/поверхности ставит новый бокс. Никакие цифры вводить не нужно.</p>
+      <p><b>Окошко у объекта:</b> при выборе тела рядом с ним появляется компактная панель с вкладками «Размер», «Позиция», «Поворот», «Отверстие» — только ползунки и кнопки (без клавиатуры). Там же дублирование, удаление, поворот на 90°, «В центр» и «На стол». Ползунок двигается пальцем, значение показывается рядом.</p>
       <p><b>Мои модели:</b> выберите объект (или несколько / всю сцену), впишите название в разделе «Мои модели» и нажмите «＋ Сохранить в библиотеку». Модель сохранится в браузере; нажмите на её название в списке — она добавится в сцену по центру стола. Корзина × удаляет запись. Полезно, чтобы не искать STL-файлы по папкам.</p>
       <p><b>Быстрые операции:</b> «Просверлить отверстие» (Ø и глубина; 0 = насквозь), поворот выбранного на 90° по X/Y/Z, «В центр стола», «Слить в один» (несколько объектов в одну сетку), «Выделить все» в списке объектов.</p>
       <p><b>Профессиональные инструменты</b> (раздел «Инструменты» в левой панели): «✥ Двигать» — перетаскивание по столу, «Измерить» — расстояние между двумя точками на поверхности, «Шаг 1 мм» — привязка перемещения, «Орто» — ортографическая проекция, «Сечение плоскостью» — разрез по X/Y/Z. Массивы и отражение — в разделе «Массив и отражение». В «Свойствах» показываются габариты, объём, площадь поверхности, масса PLA и число треугольников. Клавиши G (двигать), M (измерить), Esc — только для компьютера, на телефоне те же действия есть кнопками.</p>

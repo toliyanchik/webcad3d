@@ -917,6 +917,248 @@ async function run() {
   assert(leftPanel.querySelector('.sect-quick'), 'quick ops section in left panel');
   console.log('  library + quick ops phone reachability — OK');
 
+  // ===== 2D modelling views, click-to-place/resize, floating object popup =====
+  click($('btn-new'));
+  assert.strictEqual(App.objects.length, 0, 'empty scene for 2D tests');
+
+  // 18) all 6 side views + iso switch ortho and work grids; all buttons in left panel + viewbar
+  var viewNames = ['top', 'bottom', 'front', 'back', 'left', 'right'];
+  viewNames.forEach(function (v) {
+    var btn = doc.querySelector('#panel-left [data-view="' + v + '"]');
+    assert(btn, v + ' view button in left panel (touch reachable)');
+    click(btn);
+    assert.strictEqual(App.view2d, v, 'view2d = ' + v);
+    assert.strictEqual(App.renderer.isOrtho, true, v + ' uses ortho');
+    assert.strictEqual(App.renderer.camera, App.renderer.orthoCam, v + ' ortho camera');
+    assert($('btn-ortho').className.indexOf('active') >= 0, 'ortho button active in ' + v);
+  });
+  click(doc.querySelector('#panel-left [data-view="front"]'));
+  assert(App.renderer._gridXZ.visible === true && App.renderer._gridYZ.visible === false, 'front view shows XZ grid');
+  click(doc.querySelector('#panel-left [data-view="left"]'));
+  assert(App.renderer._gridYZ.visible === true && App.renderer._gridXZ.visible === false, 'left view shows YZ grid');
+  ['iso', 'top', 'bottom', 'front', 'back', 'left', 'right'].forEach(function (v) {
+    assert($('viewbar').querySelector('[data-view="' + v + '"]'), 'viewbar has ' + v);
+  });
+  click($('viewbar').querySelector('[data-view="iso"]'));
+  assert.strictEqual(App.view2d, null, 'iso leaves 2D mode');
+  assert.strictEqual(App.renderer.isOrtho, false, 'iso returns perspective');
+  assert(App.renderer._gridXZ.visible === false && App.renderer._gridYZ.visible === false, 'iso hides vertical grids');
+  // 2D click tools live in the left drawer for phones
+  ['btn-click-move', 'btn-click-size', 'btn-place-prim'].forEach(function (id) {
+    assert(leftPanel.contains($(id)), id + ' inside #panel-left');
+  });
+  console.log('  2D views from all sides + ortho + work grids — OK');
+
+  // Stub ray/pick for deterministic click coordinates in tests
+  var origPick2 = App.renderer.pick, origPickPoint2 = App.renderer.pickPoint, origRay2 = App.renderer.ray;
+  var stubPick = -1, stubSurf = null, stubOrigin = [0, 0, 60], stubDir = [0, 0, -1];
+  App.renderer.pick = function () { return stubPick; };
+  App.renderer.pickPoint = function () { return stubSurf; };
+  App.renderer.ray = function () { return { origin: stubOrigin.slice(), dir: stubDir.slice() }; };
+
+  // 19) top view: click empty grid creates a box at the clicked point (no digits); next click moves it
+  click($('btn-new'));
+  click(doc.querySelector('#panel-left [data-view="top"]'));
+  stubPick = -1; stubSurf = null; stubOrigin = [10, 20, 60]; stubDir = [0, 0, -1];
+  App.clickViewport(400, 300, false);
+  assert.strictEqual(App.objects.length, 1, 'grid click creates a box when nothing selected');
+  var b2 = App.objects[0];
+  assert(Math.abs(b2.pos[0] - 10) < 1e-6 && Math.abs(b2.pos[1] - 20) < 1e-6 && Math.abs(b2.pos[2]) < 1e-6,
+    'box placed at clicked grid point: ' + b2.pos.join(','));
+  assert(App.selected.length === 1 && App.selected[0] === b2.id, 'new box selected');
+  assert($('obj-popup').className.indexOf('hidden') < 0, 'object popup shown near new box');
+  stubOrigin = [45, -15, 60];
+  App.clickViewport(500, 200, false);
+  assert(Math.abs(b2.pos[0] - 45) < 1e-6 && Math.abs(b2.pos[1] + 15) < 1e-6, 'grid click moves selected box: ' + b2.pos.join(','));
+  assert(Math.abs(b2.pos[2]) < 1e-6, 'top view move preserves Z');
+  click($('btn-undo'));
+  var b2u = App.objects[0];
+  assert(Math.abs(b2u.pos[0] - 10) < 1e-6 && Math.abs(b2u.pos[1] - 20) < 1e-6, 'undo restores box position');
+  console.log('  top-view click place + move + undo — OK');
+
+  // 20) deselect via popup ×, place a second box, then click on a model surface -> selected stacks on top
+  click($('pop-close'));
+  assert(App.selected.length === 0, 'popup × deselects');
+  assert($('obj-popup').className.indexOf('hidden') >= 0, 'popup hidden when nothing selected');
+  stubPick = -1; stubSurf = null; stubOrigin = [0, 0, 60];
+  App.clickViewport(400, 300, false);
+  assert.strictEqual(App.objects.length, 2, 'second box created by grid click');
+  var boxA = App.objects[0], boxB = App.objects[1];
+  App.selectOnly(boxA.id);
+  stubPick = boxB.id; stubSurf = [0, 0, 20];
+  App.clickViewport(400, 300, false);
+  boxA = App.objects[0];
+  assert(Math.abs(boxA.pos[0]) < 1e-6 && Math.abs(boxA.pos[1]) < 1e-6 && Math.abs(boxA.pos[2] - 20) < 1e-6,
+    'surface click stacks selected box on clicked model (z=20), got ' + boxA.pos.join(','));
+  // clicking the selected body itself does not move/lift it
+  stubPick = boxA.id; stubSurf = [0, 0, 40];
+  App.clickViewport(400, 300, false);
+  assert(Math.abs(App.objects[0].pos[2] - 20) < 1e-6, 'click on selected body keeps its position');
+  click($('btn-undo'));
+  assert(Math.abs(App.objects[0].pos[2]) < 1e-6, 'undo restores stacked placement');
+  console.log('  click on model stacks/places selected — OK');
+
+  // 21) popup near object: tabs, sliders only (no numeric inputs), live changes + undo
+  App.selectOnly(App.objects[0].id);
+  var pop = $('obj-popup');
+  assert(pop.className.indexOf('hidden') < 0, 'popup visible for selected object');
+  assert.strictEqual(doc.querySelectorAll('#obj-popup input[type=number]').length, 0, 'popup has no number inputs to type');
+  assert($('pop-title').textContent.length > 0, 'popup title shows object name');
+  assert.strictEqual(doc.querySelectorAll('#obj-popup [data-pop-tab]').length, 4, '4 popup tabs');
+  var popLeft = parseFloat(pop.style.left), popTop = parseFloat(pop.style.top);
+  assert(isFinite(popLeft) && popLeft >= 0 && isFinite(popTop) && popTop >= 54, 'popup anchored in viewport: ' + pop.style.left + ',' + pop.style.top);
+  click(doc.querySelector('#obj-popup [data-pop-tab="pos"]'));
+  assert.strictEqual(App.popupTab, 'pos', 'pos tab active');
+  assert(doc.querySelector('#obj-popup [data-pop-pane="pos"]').className.indexOf('hidden') < 0, 'pos pane visible');
+  assert(doc.querySelector('#obj-popup [data-pop-pane="size"]').className.indexOf('hidden') >= 0, 'size pane hidden');
+  click(doc.querySelector('#obj-popup [data-pop-tab="rot"]'));
+  click(doc.querySelector('#obj-popup [data-pop-tab="hole"]'));
+  click(doc.querySelector('#obj-popup [data-pop-tab="size"]'));
+  // size slider in popup
+  var popW = $('pop-w');
+  assert(popW && popW.type === 'range', 'popup width is a slider');
+  popW.value = '50';
+  popW.dispatchEvent(new win.Event('input', { bubbles: true }));
+  popW.dispatchEvent(new win.Event('change', { bubbles: true }));
+  var popBox = App.objects[0];
+  var popBs = [popBox.mesh.bbox[3] - popBox.mesh.bbox[0], popBox.mesh.bbox[4] - popBox.mesh.bbox[1], popBox.mesh.bbox[5] - popBox.mesh.bbox[2]];
+  assert(Math.abs(popBs[0] * popBox.scale[0] - 50) < 0.1, 'popup slider sets width 50: ' + (popBs[0] * popBox.scale[0]));
+  assert(Math.abs(parseFloat($('pr-w').value) - 50) < 0.1, 'properties field synced from popup slider');
+  assert($('pop-w-v').textContent.indexOf('50') >= 0, 'popup shows slider value');
+  click($('btn-undo'));
+  assert(Math.abs((popBs[0] * App.objects[0].scale[0]) - 30) < 0.1, 'undo popup size slider');
+  // position slider in popup
+  App.selectOnly(App.objects[0].id);
+  click(doc.querySelector('#obj-popup [data-pop-tab="pos"]'));
+  var popX = $('pop-x'); popX.value = '25';
+  popX.dispatchEvent(new win.Event('input', { bubbles: true }));
+  popX.dispatchEvent(new win.Event('change', { bubbles: true }));
+  assert(Math.abs(App.objects[0].pos[0] - 25) < 1e-6, 'popup position slider sets X=25');
+  click($('btn-undo'));
+  // rotation slider + 90° button in popup
+  App.selectOnly(App.objects[0].id);
+  click(doc.querySelector('#obj-popup [data-pop-tab="rot"]'));
+  var popRx = $('pop-rx'); popRx.value = '90';
+  popRx.dispatchEvent(new win.Event('input', { bubbles: true }));
+  popRx.dispatchEvent(new win.Event('change', { bubbles: true }));
+  assert(Math.abs(App.objects[0].rot[0] - 90) < 1e-6, 'popup rotation slider sets X=90');
+  click($('btn-undo'));
+  App.selectOnly(App.objects[0].id);
+  click(doc.querySelector('#obj-popup [data-pop-rot="2"]'));
+  assert.strictEqual(App.objects[0].rot[2], 90, 'popup 90° Z button rotates');
+  click($('btn-undo'));
+  // hole sliders in popup (no typing), drill, undo
+  App.selectOnly(App.objects[0].id);
+  click(doc.querySelector('#obj-popup [data-pop-tab="hole"]'));
+  var popHd = $('pop-hole-d'); popHd.value = '8';
+  popHd.dispatchEvent(new win.Event('input', { bubbles: true }));
+  popHd.dispatchEvent(new win.Event('change', { bubbles: true }));
+  var popDep = $('pop-hole-depth'); popDep.value = '5';
+  popDep.dispatchEvent(new win.Event('input', { bubbles: true }));
+  popDep.dispatchEvent(new win.Event('change', { bubbles: true }));
+  assert(Math.abs(parseFloat($('hole-d').value) - 8) < 1e-6, 'quick hole slider synced from popup');
+  assert($('pop-hole-d-v').textContent.indexOf('8') >= 0, 'popup hole diameter value shown');
+  var volBeforePopHole = Math.abs(CAD.mesh.volume(App.objects[0].mesh));
+  click($('pop-drill'));
+  var volAfterPopHole = Math.abs(CAD.mesh.volume(App.objects[0].mesh));
+  assert(volBeforePopHole - volAfterPopHole > 220 && volBeforePopHole - volAfterPopHole < 290,
+    'popup hole removes ~pi*4^2*5=251 mm3, got ' + (volBeforePopHole - volAfterPopHole).toFixed(0));
+  click($('btn-undo'));
+  // popup duplicate/delete/center/bed buttons
+  App.selectOnly(App.objects[0].id);
+  var cntBeforePopDup = App.objects.length;
+  click($('pop-dup'));
+  assert.strictEqual(App.objects.length, cntBeforePopDup + 1, 'popup duplicate adds object');
+  assert($('obj-popup').className.indexOf('hidden') < 0, 'popup stays shown for duplicated object');
+  click($('pop-del'));
+  assert.strictEqual(App.objects.length, cntBeforePopDup, 'popup delete removes selected');
+  console.log('  floating object popup: tabs, sliders, hole, actions — OK');
+
+  // 22) click-to-resize mode: top and front views
+  click($('btn-new'));
+  click(doc.querySelector('#panel-left [data-view="top"]'));
+  stubPick = -1; stubSurf = null; stubOrigin = [0, 0, 60];
+  App.clickViewport(400, 300, false);
+  var rbox = App.objects[0];
+  App.selectOnly(rbox.id);
+  click($('btn-click-size'));
+  assert.strictEqual(App.clickMode2d, 'resize', 'resize click mode active');
+  assert($('btn-click-size').className.indexOf('active') >= 0, 'resize button active');
+  // object center is (0,0); click at (20,15,plane) -> W=40, D=30
+  stubOrigin = [20, 15, 60]; stubPick = -1; stubSurf = null;
+  App.clickViewport(450, 250, false);
+  rbox = App.objects[0];
+  var rbs = [rbox.mesh.bbox[3] - rbox.mesh.bbox[0], rbox.mesh.bbox[4] - rbox.mesh.bbox[1], rbox.mesh.bbox[5] - rbox.mesh.bbox[2]];
+  assert(Math.abs(rbs[0] * rbox.scale[0] - 40) < 0.2 && Math.abs(rbs[1] * rbox.scale[1] - 30) < 0.2,
+    'top resize -> 40 x 30, got ' + (rbs[0] * rbox.scale[0]) + ' x ' + (rbs[1] * rbox.scale[1]));
+  assert(Math.abs(rbox.pos[0]) < 1e-4 && Math.abs(rbox.pos[1]) < 1e-4, 'resize keeps center');
+  click($('btn-undo'));
+  // front view resize: selected box 30x30x20 at origin; click at x=10, z=35 -> W=20, H=35
+  rbox = App.objects[0];
+  App.selectOnly(rbox.id);
+  click(doc.querySelector('#panel-left [data-view="front"]'));
+  stubOrigin = [10, -60, 35]; stubDir = [0, 1, 0]; stubPick = -1; stubSurf = null;
+  App.clickViewport(450, 250, false);
+  rbox = App.objects[0];
+  rbs = [rbox.mesh.bbox[3] - rbox.mesh.bbox[0], rbox.mesh.bbox[4] - rbox.mesh.bbox[1], rbox.mesh.bbox[5] - rbox.mesh.bbox[2]];
+  assert(Math.abs(rbs[0] * rbox.scale[0] - 20) < 0.2 && Math.abs(rbs[2] * rbox.scale[2] - 35) < 0.2,
+    'front resize -> 20 x 35, got ' + (rbs[0] * rbox.scale[0]) + ' x ' + (rbs[2] * rbox.scale[2]));
+  click($('btn-undo'));
+  click($('btn-click-move'));
+  console.log('  click-to-resize in 2D views — OK');
+
+  // 23) "place box by click" mode in front/left views, multiple clicks and undo
+  click($('btn-new'));
+  click(doc.querySelector('#panel-left [data-view="front"]'));
+  click($('btn-place-prim'));
+  assert(App.newBoxMode === true && $('btn-place-prim').className.indexOf('active') >= 0, 'new box mode armed');
+  stubPick = -1; stubSurf = null; stubOrigin = [12, -60, 35]; stubDir = [0, 1, 0];
+  App.clickViewport(400, 300, false);
+  stubOrigin = [-20, -60, 10];
+  App.clickViewport(300, 200, false);
+  assert.strictEqual(App.objects.length, 2, 'two boxes placed by clicks in front view');
+  assert(Math.abs(App.objects[0].pos[0] - 12) < 1e-6 && Math.abs(App.objects[0].pos[2] - 35) < 1e-6,
+    'front view box at X=12 Z=35: ' + App.objects[0].pos.join(','));
+  assert(Math.abs(App.objects[1].pos[0] + 20) < 1e-6 && Math.abs(App.objects[1].pos[2] - 10) < 1e-6,
+    'front view second box at X=-20 Z=10: ' + App.objects[1].pos.join(','));
+  click($('btn-undo'));
+  assert.strictEqual(App.objects.length, 1, 'undo removes last placed box');
+  click($('btn-place-prim'));
+  assert(App.newBoxMode === false, 'new box mode toggled off');
+  // left view click to place box: Y/Z from ray, X=0
+  click($('btn-new'));
+  click(doc.querySelector('#panel-left [data-view="left"]'));
+  stubOrigin = [60, 7, 20]; stubDir = [-1, 0, 0];
+  App.clickViewport(400, 300, false);
+  assert.strictEqual(App.objects.length, 1, 'box placed in left view');
+  assert(Math.abs(App.objects[0].pos[0]) < 1e-6 && Math.abs(App.objects[0].pos[1] - 7) < 1e-6 && Math.abs(App.objects[0].pos[2] - 20) < 1e-6,
+    'left view maps click to Y=7 Z=20: ' + App.objects[0].pos.join(','));
+  console.log('  place box by click in front/left views — OK');
+
+  // 24) real canvas mouse click reaches 2D placement (mousedown+mouseup path)
+  click($('btn-new'));
+  click(doc.querySelector('#panel-left [data-view="top"]'));
+  click($('btn-place-prim'));
+  stubPick = -1; stubSurf = null; stubOrigin = [-30, 40, 60]; stubDir = [0, 0, -1];
+  var canvas2 = $('viewport');
+  canvas2.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 400, clientY: 300, button: 0, bubbles: true }));
+  win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 400, clientY: 300, button: 0, bubbles: true }));
+  assert.strictEqual(App.objects.length, 1, 'canvas click in 2D view places box');
+  assert(Math.abs(App.objects[0].pos[0] + 30) < 1e-6 && Math.abs(App.objects[0].pos[1] - 40) < 1e-6,
+    'canvas click used clicked grid coordinate: ' + App.objects[0].pos.join(','));
+  click($('btn-place-prim'));
+  // restore stubs
+  App.renderer.pick = origPick2; App.renderer.pickPoint = origPickPoint2; App.renderer.ray = origRay2;
+  console.log('  canvas click integration in 2D — OK');
+
+  // 25) phone reachability / popup structure
+  assert(leftPanel.querySelector('.sect-2d'), '2D section in left panel');
+  assert.strictEqual(leftPanel.querySelectorAll('.sect-2d [data-view]').length, 6, '6 side view buttons in left panel');
+  assert($('obj-popup').parentNode === $('app'), 'popup inside #app');
+  assert(doc.querySelectorAll('#obj-popup input[type=number]').length === 0, 'popup only has sliders');
+  assert($('hole-d').type === 'range' && $('hole-depth').type === 'range', 'quick hole params are sliders');
+  console.log('  2D tools + popup phone reachability — OK');
+
   console.log('app.test.js: ALL TESTS PASSED');
 }
 

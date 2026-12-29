@@ -51,6 +51,13 @@
     multiSelect: false,
     snapMove: true,
     ortho: false,
+    view2d: null,
+    viewName: 'iso',
+    clickMode2d: 'place',
+    newBoxMode: false,
+    popupTab: 'size',
+    holeD: 6,
+    holeDepth: 0,
     measureMode: false,
     measurePts: [],
     sectionOn: false,
@@ -944,9 +951,11 @@
     var sel = getSelectedObjects();
     if (sel.length !== 1) { toast('Выберите одно тело для отверстия'); return; }
     var A = sel[0];
-    var d = clamp(readNum('hole-d', 6), 0.4, 200);
-    var depth = readNum('hole-depth', 0);
+    var d = clamp(readNum('hole-d', App.holeD), 0.4, 200);
+    var depth = readNum('hole-depth', App.holeDepth);
     if (!(depth > 0)) depth = 0;
+    App.holeD = d; App.holeDepth = depth;
+    syncHoleUI();
     var wb = objectWorldBBox(A);
     var h = wb[5] - wb[2];
     var through = depth <= 0 || depth >= h - 0.01;
@@ -1037,7 +1046,8 @@
   }
 
   function newProject() {
-    if (!App.objects.length) { toast('Сцена уже пуста'); return; }
+    App.multiSelect = false;
+    if (!App.objects.length) { updateBoolHint(); toast('Сцена уже пуста'); return; }
     if (global.confirm && !global.confirm('Начать с пустой сцены? Текущую сцену можно вернуть кнопкой ↶.')) return;
     snapshot();
     App.objects = [];
@@ -1179,6 +1189,8 @@
       inner.className = 'hidden';
       empty.className = 'hint';
       empty.textContent = sel.length > 1 ? ('Выбрано объектов: ' + sel.length + '. Для свойств выберите один.') : 'Ничего не выбрано.';
+      var popH = $('obj-popup');
+      if (popH) popH.className = 'obj-popup hidden';
       return;
     }
     var ob = sel[0];
@@ -1205,6 +1217,7 @@
       setSizeSlider(SIZE_SLIDER_IDS[ai], sz);
     }
     updatePropsInfo(ob, bs);
+    updatePopupContent();
   }
 
   /* dimensions / volume / mass / area / triangles shown in Properties */
@@ -1385,6 +1398,484 @@
     });
   }
 
+  /* ================= 2D modelling views + click-to-place/resize ================= */
+
+  var VIEW_2D = { top: 1, bottom: 1, front: 1, back: 1, left: 1, right: 1 };
+
+  function viewTitle(name) {
+    return { top: 'Сверху', bottom: 'Снизу', front: 'Спереди', back: 'Сзади',
+      left: 'Слева', right: 'Справа', iso: 'Изо' }[name] || name;
+  }
+
+  function setClickMode2d(mode) {
+    App.clickMode2d = (mode === 'resize') ? 'resize' : 'place';
+    if (App.newBoxMode) {
+      App.newBoxMode = false;
+      var np = $('btn-place-prim');
+      if (np) np.className = 'btn small full';
+    }
+    var bm = $('btn-click-move'), bs = $('btn-click-size');
+    if (bm) bm.className = 'btn small' + (App.clickMode2d === 'place' ? ' active' : '');
+    if (bs) bs.className = 'btn small' + (App.clickMode2d === 'resize' ? ' active' : '');
+    toast(App.clickMode2d === 'place' ? 'Клик по сетке/модели переносит выбранное тело' :
+      'Клик по сетке/модели задаёт размер выбранного тела');
+    requestRender();
+  }
+
+  function setView2d(name) {
+    if (!App.renderer) return;
+    App.viewName = name || 'iso';
+    App.view2d = VIEW_2D[name] ? name : null;
+    App.renderer.setView(name);
+    App.ortho = !!App.view2d;
+    App.renderer.setOrtho(App.ortho);
+    App.renderer.setWorkView(App.view2d);
+    var btns = document.querySelectorAll('[data-view]');
+    for (var i = 0; i < btns.length; i++) {
+      var v = btns[i].getAttribute('data-view');
+      btns[i].className = 'btn small' + (v === App.viewName ? ' active' : '');
+    }
+    var ob = $('btn-ortho');
+    if (ob) ob.className = 'btn small' + (App.ortho ? ' active' : '');
+    if (App.view2d) toast('2D-вид: ' + viewTitle(name) + ' — кликайте по сетке или модели');
+    requestRender();
+  }
+
+  function singleSelectedObject() {
+    var sel = getSelectedObjects();
+    return sel.length === 1 ? sel[0] : null;
+  }
+
+  function snapVal(v) { return App.snapMove ? Math.round(v) : v; }
+
+  function fmtShort(v) {
+    return (Math.abs(v - Math.round(v)) < 0.05) ? String(Math.round(v)) : v.toFixed(1);
+  }
+
+  /* Intersection of the view ray with the active 2D work plane:
+     top/bottom -> XY at selected object's centre Z (or Z=0);
+     front/back -> XZ at selected centre Y (or Y=0);
+     left/right -> YZ at selected centre X (or X=0). */
+  function workPlanePoint(sx, sy) {
+    if (!App.view2d || !App.renderer) return null;
+    var r = App.renderer.ray(sx, sy);
+    if (!r || !r.origin || !r.dir) return null;
+    var o = r.origin, d = r.dir, ob = singleSelectedObject();
+    var wb = ob ? objectWorldBBox(ob) : null;
+    var view = App.view2d, axis, planeVal, t;
+    if (view === 'top' || view === 'bottom') { axis = 2; planeVal = wb ? (wb[2] + wb[5]) / 2 : 0; }
+    else if (view === 'front' || view === 'back') { axis = 1; planeVal = wb ? (wb[1] + wb[4]) / 2 : 0; }
+    else { axis = 0; planeVal = wb ? (wb[0] + wb[3]) / 2 : 0; }
+    if (Math.abs(d[axis]) < 1e-6) return null;
+    t = (planeVal - o[axis]) / d[axis];
+    if (!isFinite(t)) return null;
+    return [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+  }
+
+  function pickAndPoint(sx, sy) {
+    var id = App.renderer.pick(sx, sy, App.objects);
+    if (id === undefined) id = -1;
+    var pt = null, surface = false;
+    if (id >= 0 && App.renderer.pickPoint) {
+      var sp = App.renderer.pickPoint(sx, sy, App.objects);
+      if (sp) { pt = sp; surface = true; }
+    }
+    if (!pt) pt = workPlanePoint(sx, sy);
+    return { id: id, pt: pt, surface: surface };
+  }
+
+  function addBoxAtPos(pos) {
+    snapshot();
+    var ob = addObject('Бокс', CAD.mesh.box(30, 30, 20), { pos: pos });
+    App.selected = [ob.id];
+    App.syncSelection();
+    commit();
+    toast('Бокс: X ' + fmtShort(pos[0]) + ' · Y ' + fmtShort(pos[1]) + ' · Z ' + fmtShort(pos[2]) + ' мм');
+    return ob;
+  }
+
+  function placeBoxAt(sx, sy) {
+    var hit = pickAndPoint(sx, sy);
+    if (!hit.pt) { toast('Кликните по сетке или поверхности'); return null; }
+    var pt = hit.pt, pos;
+    if (App.view2d === 'front' || App.view2d === 'back') {
+      pos = [snapVal(pt[0]), 0, Math.max(0, snapVal(pt[2]))];
+    } else if (App.view2d === 'left' || App.view2d === 'right') {
+      pos = [0, snapVal(pt[1]), Math.max(0, snapVal(pt[2]))];
+    } else {
+      pos = [snapVal(pt[0]), snapVal(pt[1]), hit.id >= 0 ? Math.max(0, snapVal(pt[2])) : 0];
+    }
+    return addBoxAtPos(pos);
+  }
+
+  function moveSelectedToPoint(ob, pt, onSurface) {
+    var wb = objectWorldBBox(ob);
+    var cx = (wb[0] + wb[3]) / 2, cy = (wb[1] + wb[4]) / 2, minZ = wb[2];
+    var v = App.view2d;
+    var nx = snapVal(pt[0]), ny = snapVal(pt[1]), nz = snapVal(pt[2]);
+    snapshot();
+    if (v === 'top' || v === 'bottom') {
+      ob.pos[0] += nx - cx;
+      ob.pos[1] += ny - cy;
+      if (v === 'top' && onSurface) {
+        var topZ = App.snapMove ? Math.round(pt[2]) : pt[2];
+        ob.pos[2] += topZ - minZ;
+      }
+    } else if (v === 'front' || v === 'back') {
+      ob.pos[0] += nx - cx;
+      ob.pos[2] += nz - minZ;
+    } else {
+      ob.pos[1] += ny - cy;
+      ob.pos[2] += nz - minZ;
+    }
+    if (ob.pos[2] < 0) ob.pos[2] = 0;
+    updateMatrix(ob);
+    commit();
+    setStatus('Перемещено: X ' + ob.pos[0].toFixed(1) + ' · Y ' + ob.pos[1].toFixed(1) + ' · Z ' + ob.pos[2].toFixed(1) + ' мм');
+  }
+
+  function resizeSelectedToPoint(ob, pt) {
+    var v = App.view2d;
+    if (!v) return false;
+    var base = baseSize(ob);
+    var wb = objectWorldBBox(ob);
+    var cx = (wb[0] + wb[3]) / 2, cy = (wb[1] + wb[4]) / 2, minZ = wb[2];
+    var nx = snapVal(pt[0]), ny = snapVal(pt[1]), nz = snapVal(pt[2]);
+    var sizes = [null, null, null];
+    if (v === 'top' || v === 'bottom') {
+      sizes[0] = clamp(2 * Math.abs(nx - cx), 1, 500);
+      sizes[1] = clamp(2 * Math.abs(ny - cy), 1, 500);
+    } else if (v === 'front' || v === 'back') {
+      sizes[0] = clamp(2 * Math.abs(nx - cx), 1, 500);
+      sizes[2] = clamp(Math.abs(nz - minZ), 1, 500);
+    } else {
+      sizes[1] = clamp(2 * Math.abs(ny - cy), 1, 500);
+      sizes[2] = clamp(Math.abs(nz - minZ), 1, 500);
+    }
+    snapshot();
+    var k, w, wb2;
+    for (k = 0; k < 3; k++) {
+      if (sizes[k] !== null) ob.scale[k] = Math.max(1e-4, sizes[k] / base[k]);
+    }
+    updateMatrix(ob);
+    wb2 = objectWorldBBox(ob);
+    if (v === 'top' || v === 'bottom') {
+      ob.pos[0] += cx - (wb2[0] + wb2[3]) / 2;
+      ob.pos[1] += cy - (wb2[1] + wb2[4]) / 2;
+    } else if (v === 'front' || v === 'back') {
+      ob.pos[0] += cx - (wb2[0] + wb2[3]) / 2;
+      ob.pos[2] += minZ - wb2[2];
+    } else {
+      ob.pos[1] += cy - (wb2[1] + wb2[4]) / 2;
+      ob.pos[2] += minZ - wb2[2];
+    }
+    if (ob.pos[2] < 0) ob.pos[2] = 0;
+    updateMatrix(ob);
+    commit();
+    var bs = baseSize(ob);
+    toast('Размер: X ' + fmtShort(bs[0] * Math.abs(ob.scale[0])) +
+      ' · Y ' + fmtShort(bs[1] * Math.abs(ob.scale[1])) +
+      ' · Z ' + fmtShort(bs[2] * Math.abs(ob.scale[2])) + ' мм');
+    return true;
+  }
+
+  function handle2dPlace(sx, sy) {
+    var hit = pickAndPoint(sx, sy);
+    var sel = singleSelectedObject();
+    if (App.selected.length > 1) { normalPick(sx, sy, false); return; }
+    if (!sel) {
+      if (hit.id >= 0) { App.selectOnly(hit.id); return; }
+      if (hit.pt) { placeBoxAt(sx, sy); return; }
+      App.selectOnly(null);
+      return;
+    }
+    if (!hit.pt) return;
+    if (hit.id === sel.id) return; /* clicking the selected body keeps it selected */
+    moveSelectedToPoint(sel, hit.pt, hit.surface);
+  }
+
+  function handle2dResize(sx, sy) {
+    var hit = pickAndPoint(sx, sy);
+    var sel = singleSelectedObject();
+    if (!sel) {
+      if (hit.id >= 0) App.selectOnly(hit.id);
+      else toast('Сначала выберите тело в списке или нажмите на него');
+      return;
+    }
+    if (!hit.pt) { toast('Кликните по сетке или поверхности'); return; }
+    resizeSelectedToPoint(sel, hit.pt);
+  }
+
+  function normalPick(sx, sy, additive) {
+    var id = App.renderer.pick(sx, sy, App.objects);
+    if (id < 0 || id === undefined) {
+      if (!additive && !App.multiSelect) App.selectOnly(null);
+    } else if (additive || App.multiSelect) {
+      App.toggleSelect(id);
+    } else {
+      App.selectOnly(id);
+    }
+  }
+
+  function processCanvasClick(sx, sy, additive) {
+    if (App.measureMode) { measureAt(sx, sy); return; }
+    if (App.view2d && !additive && !App.multiSelect) {
+      if (App.newBoxMode) { placeBoxAt(sx, sy); return; }
+      if (App.clickMode2d === 'resize') { handle2dResize(sx, sy); return; }
+      handle2dPlace(sx, sy);
+      return;
+    }
+    normalPick(sx, sy, additive);
+  }
+  App.clickViewport = processCanvasClick;
+  App.setView2d = setView2d;
+
+  /* ================= floating object popup (sliders near the object) ================= */
+
+  var POP_SIZE_IDS = ['pop-w', 'pop-d', 'pop-h'];
+  var POP_SIZE_LABELS = ['pop-w-v', 'pop-d-v', 'pop-h-v'];
+  var POP_POS_IDS = ['pop-x', 'pop-y', 'pop-z'];
+  var POP_POS_LABELS = ['pop-x-v', 'pop-y-v', 'pop-z-v'];
+  var POP_ROT_IDS = ['pop-rx', 'pop-ry', 'pop-rz'];
+  var POP_ROT_LABELS = ['pop-rx-v', 'pop-ry-v', 'pop-rz-v'];
+
+  function normDeg(v) {
+    v = v % 360;
+    if (v < 0) v += 360;
+    return Math.round(v);
+  }
+
+  function syncHoleUI() {
+    var hd = $('hole-d'), hdl = $('hole-d-v'), phd = $('pop-hole-d'), phdl = $('pop-hole-d-v');
+    var ht = $('hole-depth'), htl = $('hole-depth-v'), pht = $('pop-hole-depth'), phtl = $('pop-hole-depth-v');
+    if (hd) hd.value = String(App.holeD);
+    if (phd) phd.value = String(App.holeD);
+    if (hdl) hdl.textContent = fmtShort(App.holeD);
+    if (phdl) phdl.textContent = fmtShort(App.holeD);
+    if (ht) ht.value = String(App.holeDepth);
+    if (pht) pht.value = String(App.holeDepth);
+    if (htl) htl.textContent = fmtShort(App.holeDepth);
+    if (phtl) phtl.textContent = fmtShort(App.holeDepth);
+  }
+
+  function bindHolePair(ids, prop) {
+    for (var i = 0; i < ids.length; i++) {
+      (function (el) {
+        if (!el) return;
+        function apply() {
+          var v = parseFloat(String(el.value).replace(',', '.'));
+          if (!isFinite(v)) return;
+          App[prop] = v;
+          syncHoleUI();
+        }
+        on(el, 'input', apply);
+        on(el, 'change', apply);
+      })($(ids[i]));
+    }
+  }
+
+  function setPopupSlider(id, v, defMin, defMax, step) {
+    var sl = $(id);
+    if (!sl) return;
+    sl.min = String(Math.min(defMin, Math.floor(v)));
+    sl.max = String(Math.max(defMax, Math.ceil(v)));
+    sl.step = step || '0.5';
+    sl.value = String(v);
+  }
+
+  function syncPropsFromObject(ob) {
+    if (!ob) return;
+    var bs = baseSize(ob);
+    var px = $('pr-x'), py = $('pr-y'), pz = $('pr-z');
+    if (px) px.value = +ob.pos[0].toFixed(3);
+    if (py) py.value = +ob.pos[1].toFixed(3);
+    if (pz) pz.value = +ob.pos[2].toFixed(3);
+    setPosSlider('pr-x-r', ob.pos[0], -220, 220);
+    setPosSlider('pr-y-r', ob.pos[1], -220, 220);
+    setPosSlider('pr-z-r', ob.pos[2], -50, 220);
+    for (var ai = 0; ai < 3; ai++) {
+      var sz = bs[ai] * ob.scale[ai];
+      var nEl = $(SIZE_IDS[ai]);
+      if (nEl) nEl.value = +sz.toFixed(2);
+      setSizeSlider(SIZE_SLIDER_IDS[ai], sz);
+      var sc = $(SCALE_IDS[ai]);
+      if (sc) sc.value = +ob.scale[ai].toFixed(3);
+    }
+    if ($('pr-rx')) $('pr-rx').value = +ob.rot[0].toFixed(2);
+    if ($('pr-ry')) $('pr-ry').value = +ob.rot[1].toFixed(2);
+    if ($('pr-rz')) $('pr-rz').value = +ob.rot[2].toFixed(2);
+    updatePropsInfo(ob, bs);
+  }
+
+  function setPopupTab(tab) {
+    App.popupTab = tab || 'size';
+    var i, tabs = document.querySelectorAll('#obj-popup [data-pop-tab]');
+    for (i = 0; i < tabs.length; i++) {
+      var t = tabs[i].getAttribute('data-pop-tab');
+      tabs[i].className = 'pop-tab' + (t === App.popupTab ? ' active' : '');
+    }
+    var panes = document.querySelectorAll('#obj-popup [data-pop-pane]');
+    for (i = 0; i < panes.length; i++) {
+      var p = panes[i].getAttribute('data-pop-pane');
+      panes[i].className = 'pop-pane' + (p === App.popupTab ? '' : ' hidden');
+    }
+    updatePopupPosition();
+  }
+
+  function updatePopupContent() {
+    var pop = $('obj-popup');
+    if (!pop) return;
+    var sel = getSelectedObjects();
+    if (sel.length !== 1 || App.previewOn || App.measureMode) {
+      pop.className = 'obj-popup hidden';
+      return;
+    }
+    var ob = sel[0];
+    pop.className = 'obj-popup';
+    var title = $('pop-title');
+    if (title) title.textContent = ob.name;
+    var bs = baseSize(ob), i, sz, rv;
+    for (i = 0; i < 3; i++) {
+      sz = bs[i] * Math.abs(ob.scale[i]);
+      var mx = Math.max(100, Math.ceil(sz * 2));
+      setPopupSlider(POP_SIZE_IDS[i], sz, 0.5, mx, mx > 200 ? 1 : 0.5);
+      var lab = $(POP_SIZE_LABELS[i]);
+      if (lab) lab.textContent = fmtShort(sz) + ' мм';
+    }
+    for (i = 0; i < 3; i++) {
+      setPopupSlider(POP_POS_IDS[i], ob.pos[i], i < 2 ? -220 : -50, 220, 0.5);
+      var plab = $(POP_POS_LABELS[i]);
+      if (plab) plab.textContent = fmtShort(ob.pos[i]) + ' мм';
+    }
+    for (i = 0; i < 3; i++) {
+      rv = normDeg(ob.rot[i]);
+      setPopupSlider(POP_ROT_IDS[i], rv, 0, 360, 5);
+      var rlab = $(POP_ROT_LABELS[i]);
+      if (rlab) rlab.textContent = rv + '°';
+    }
+    syncHoleUI();
+    setPopupTab(App.popupTab || 'size');
+  }
+
+  function updatePopupPosition() {
+    var pop = $('obj-popup');
+    if (!pop) return;
+    var sel = getSelectedObjects();
+    if (sel.length !== 1 || App.previewOn || App.measureMode || !App.renderer) {
+      if (pop.className.indexOf('hidden') < 0) pop.className = 'obj-popup hidden';
+      return;
+    }
+    if (isMobile() && (document.body.classList.contains('left-open') || document.body.classList.contains('right-open'))) {
+      pop.className = 'obj-popup hidden';
+      return;
+    }
+    if (pop.className.indexOf('hidden') >= 0) pop.className = 'obj-popup';
+    var ob = sel[0];
+    var bbox = objectWorldBBox(ob);
+    var sb = App.renderer.projectBBox ? App.renderer.projectBBox(bbox) : null;
+    var rect = App.canvas ? App.canvas.getBoundingClientRect() : { left: 0, top: 0, width: 800, height: 600 };
+    var vw = global.innerWidth || 1024, vh = global.innerHeight || 768;
+    var pw = pop.offsetWidth || 232, ph = pop.offsetHeight || 260;
+    var left, top;
+    if (sb) {
+      left = rect.left + sb.x + sb.w + 10;
+      if (left + pw > vw - 6) left = rect.left + sb.x - pw - 10;
+      top = rect.top + sb.y;
+    } else {
+      left = vw - pw - 10;
+      top = 64;
+    }
+    if (left < 6) left = 6;
+    if (left + pw > vw - 6) left = Math.max(6, vw - pw - 6);
+    if (top < 54) top = 54;
+    if (top + ph > vh - 30) top = Math.max(54, vh - ph - 30);
+    pop.style.left = Math.round(left) + 'px';
+    pop.style.top = Math.round(top) + 'px';
+  }
+
+  function popupPrepSnap() {
+    if (getSelectedObjects().length === 1 && !App._pendingSnap) App._pendingSnap = captureState();
+  }
+
+  function popupFinish() {
+    var sel = getSelectedObjects();
+    if (sel.length !== 1) { App._pendingSnap = null; return; }
+    updateMatrix(sel[0]);
+    pushPendingSnapshot();
+    invalidateSlice();
+    afterSceneChange(true);
+  }
+
+  function bindPopupSize(axis) {
+    var sl = $(POP_SIZE_IDS[axis]);
+    if (!sl) return;
+    function live() {
+      var sel = getSelectedObjects();
+      if (sel.length !== 1) return;
+      var v = parseFloat(String(sl.value).replace(',', '.'));
+      if (!(v > 0.01)) return;
+      popupPrepSnap();
+      var bs = baseSize(sel[0]);
+      sel[0].scale[axis] = Math.max(1e-4, v / bs[axis]);
+      updateMatrix(sel[0]);
+      var lab = $(POP_SIZE_LABELS[axis]);
+      if (lab) lab.textContent = fmtShort(v) + ' мм';
+      syncPropsFromObject(sel[0]);
+      requestRender();
+    }
+    on(sl, 'focus', popupPrepSnap);
+    on(sl, 'pointerdown', popupPrepSnap);
+    on(sl, 'touchstart', popupPrepSnap);
+    on(sl, 'input', live);
+    on(sl, 'change', function () { live(); popupFinish(); });
+  }
+
+  function bindPopupPos(axis) {
+    var sl = $(POP_POS_IDS[axis]);
+    if (!sl) return;
+    function live() {
+      var sel = getSelectedObjects();
+      if (sel.length !== 1) return;
+      var v = parseFloat(String(sl.value).replace(',', '.'));
+      if (!isFinite(v)) return;
+      popupPrepSnap();
+      sel[0].pos[axis] = v;
+      updateMatrix(sel[0]);
+      var lab = $(POP_POS_LABELS[axis]);
+      if (lab) lab.textContent = fmtShort(v) + ' мм';
+      syncPropsFromObject(sel[0]);
+      requestRender();
+    }
+    on(sl, 'focus', popupPrepSnap);
+    on(sl, 'pointerdown', popupPrepSnap);
+    on(sl, 'touchstart', popupPrepSnap);
+    on(sl, 'input', live);
+    on(sl, 'change', function () { live(); popupFinish(); });
+  }
+
+  function bindPopupRot(axis) {
+    var sl = $(POP_ROT_IDS[axis]);
+    if (!sl) return;
+    function live() {
+      var sel = getSelectedObjects();
+      if (sel.length !== 1) return;
+      var v = parseFloat(String(sl.value).replace(',', '.'));
+      if (!isFinite(v)) return;
+      popupPrepSnap();
+      sel[0].rot[axis] = v;
+      updateMatrix(sel[0]);
+      var lab = $(POP_ROT_LABELS[axis]);
+      if (lab) lab.textContent = Math.round(v) + '°';
+      syncPropsFromObject(sel[0]);
+      requestRender();
+    }
+    on(sl, 'focus', popupPrepSnap);
+    on(sl, 'pointerdown', popupPrepSnap);
+    on(sl, 'touchstart', popupPrepSnap);
+    on(sl, 'input', live);
+    on(sl, 'change', function () { live(); popupFinish(); });
+  }
+
   /* ================= section / measure ================= */
 
   function applySection() {
@@ -1512,6 +2003,46 @@
     }
     on($('btn-select-all'), 'click', selectAllObjects);
 
+    /* 2D modelling click tools */
+    on($('btn-click-move'), 'click', function () { setClickMode2d('place'); });
+    on($('btn-click-size'), 'click', function () { setClickMode2d('resize'); });
+    on($('btn-place-prim'), 'click', function () {
+      App.newBoxMode = !App.newBoxMode;
+      this.className = 'btn small full' + (App.newBoxMode ? ' active' : '');
+      if (App.newBoxMode && !App.view2d) setView2d('top');
+      if (App.newBoxMode) toast('Кликните по сетке или поверхности — в этом месте появится бокс');
+      else toast('Режим «ставить бокс» выключен');
+      requestRender();
+    });
+
+    /* floating object popup */
+    els = document.querySelectorAll('#obj-popup [data-pop-tab]');
+    for (i = 0; i < els.length; i++) {
+      on(els[i], 'click', function () { setPopupTab(this.getAttribute('data-pop-tab') || 'size'); });
+    }
+    on($('pop-close'), 'click', function () { App.selectOnly(null); });
+    els = document.querySelectorAll('#obj-popup [data-pop-rot]');
+    for (i = 0; i < els.length; i++) {
+      on(els[i], 'click', function () { rotateSelected90(parseInt(this.getAttribute('data-pop-rot'), 10) || 0); });
+    }
+    on($('pop-dup'), 'click', duplicateSelected);
+    on($('pop-del'), 'click', deleteSelected);
+    on($('pop-center'), 'click', centerOnBed);
+    on($('pop-bed'), 'click', dropToBed);
+    on($('pop-drill'), 'click', drillHole);
+    bindPopupSize(0);
+    bindPopupSize(1);
+    bindPopupSize(2);
+    bindPopupPos(0);
+    bindPopupPos(1);
+    bindPopupPos(2);
+    bindPopupRot(0);
+    bindPopupRot(1);
+    bindPopupRot(2);
+    bindHolePair(['hole-d', 'pop-hole-d'], 'holeD');
+    bindHolePair(['hole-depth', 'pop-hole-depth'], 'holeDepth');
+    syncHoleUI();
+
     /* booleans */
     els = document.querySelectorAll('[data-bool]');
     for (i = 0; i < els.length; i++) {
@@ -1591,10 +2122,7 @@
     /* view bar */
     els = document.querySelectorAll('[data-view]');
     for (i = 0; i < els.length; i++) {
-      on(els[i], 'click', function () {
-        App.renderer.setView(this.getAttribute('data-view'));
-        requestRender();
-      });
+      on(els[i], 'click', function () { setView2d(this.getAttribute('data-view')); });
     }
     on($('btn-snap'), 'click', function () {
       App.snapMove = !App.snapMove;
@@ -1840,16 +2368,7 @@
 
     function handlePick(clientX, clientY, additive) {
       var rect = canvas.getBoundingClientRect();
-      var sx = clientX - rect.left, sy = clientY - rect.top;
-      if (App.measureMode) { measureAt(sx, sy); return; }
-      var id = App.renderer.pick(sx, sy, App.objects);
-      if (id < 0 || id === undefined) {
-        if (!additive && !App.multiSelect) App.selectOnly(null);
-      } else if (additive || App.multiSelect) {
-        App.toggleSelect(id);
-      } else {
-        App.selectOnly(id);
-      }
+      processCanvasClick(clientX - rect.left, clientY - rect.top, additive);
     }
 
     /* --- drag-to-move (XY plane through the object origin) --- */
@@ -2122,6 +2641,7 @@
       } catch (e) {
         console.error(e);
       }
+      try { updatePopupPosition(); } catch (e2) { /* ignore popup errors */ }
     });
   }
   App.requestRender = requestRender;

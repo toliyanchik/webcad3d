@@ -76,11 +76,14 @@
     this.showEdges = true;
 
     this._gridGroup = new THREE.Group();
+    this._workGridGroup = new THREE.Group();
     this._axesGroup = new THREE.Group();
     this._meshGroup = new THREE.Group();
     this._edgeGroup = new THREE.Group();
     this._measureGroup = new THREE.Group();
+    this.workView = null;
     this.scene.add(this._gridGroup);
+    this.scene.add(this._workGridGroup);
     this.scene.add(this._axesGroup);
     this.scene.add(this._meshGroup);
     this.scene.add(this._edgeGroup);
@@ -152,6 +155,43 @@
     ageo.setAttribute('position', new THREE.Float32BufferAttribute(apos, 3));
     ageo.setAttribute('color', new THREE.Float32BufferAttribute(acol, 3));
     this._axesGroup.add(new THREE.LineSegments(ageo, new THREE.LineBasicMaterial({ vertexColors: true })));
+
+    /* vertical work grids for 2D modelling views: XZ (front/back) and YZ (left/right) */
+    function buildVerticalGrid(plane) {
+      var pos = [], cols = [], u, v;
+      var uHalf = 110, z0 = 0, z1 = 220, step2 = 10;
+      for (u = -uHalf; u <= uHalf; u += step2) {
+        var c1 = (u % 50 === 0) ? 0.30 : 0.19;
+        if (plane === 'xz') pos.push(u, 0, z0, u, 0, z1);
+        else pos.push(0, u, z0, 0, u, z1);
+        cols.push(c1, c1, c1, c1, c1, c1);
+      }
+      for (v = z0; v <= z1; v += step2) {
+        var c2 = (v % 50 === 0) ? 0.30 : 0.19;
+        if (plane === 'xz') pos.push(-uHalf, 0, v, uHalf, 0, v);
+        else pos.push(0, -uHalf, v, 0, uHalf, v);
+        cols.push(c2, c2, c2, c2, c2, c2);
+      }
+      var g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+      var line = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true }));
+      line.visible = false;
+      return line;
+    }
+    this._gridXZ = buildVerticalGrid('xz');
+    this._gridYZ = buildVerticalGrid('yz');
+    this._workGridGroup.add(this._gridXZ);
+    this._workGridGroup.add(this._gridYZ);
+  };
+
+  /* Show the work grid plane matching a 2D view ('front','back' -> XZ, 'left','right' -> YZ).
+     Top/bottom use the bed XY grid that is always built. */
+  Renderer.prototype.setWorkView = function (view) {
+    this.workView = view || null;
+    var v = this.workView;
+    if (this._gridXZ) this._gridXZ.visible = (v === 'front' || v === 'back');
+    if (this._gridYZ) this._gridYZ.visible = (v === 'left' || v === 'right');
   };
 
   /* ---------- sizing ---------- */
@@ -258,6 +298,37 @@
     else if (name === 'right') { cam.yaw = 0; cam.pitch = 0; }
     else if (name === 'back') { cam.yaw = Math.PI / 2; cam.pitch = 0; }
     else if (name === 'left') { cam.yaw = Math.PI; cam.pitch = 0; }
+    else if (name === 'bottom') { cam.yaw = -Math.PI / 2; cam.pitch = -1.52; }
+  };
+
+  /* Project a world-space bbox [minx,miny,minz,maxx,maxy,maxz] to CSS pixels
+     (for anchoring the floating object popup next to the object). */
+  Renderer.prototype.projectBBox = function (bbox) {
+    this.resize();
+    this._updateCamera();
+    this.scene.updateMatrixWorld(true);
+    if (this.camera.matrixWorldInverse && this.camera.matrixWorldInverse.copy) {
+      this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+    }
+    var minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9, any = false;
+    var c, x, y, z, sx, sy;
+    for (c = 0; c < 8; c++) {
+      x = (c & 1) ? bbox[3] : bbox[0];
+      y = (c & 2) ? bbox[4] : bbox[1];
+      z = (c & 4) ? bbox[5] : bbox[2];
+      this._tmpV3.set(x, y, z).project(this.camera);
+      if (!isFinite(this._tmpV3.x) || !isFinite(this._tmpV3.y)) continue;
+      sx = (this._tmpV3.x * 0.5 + 0.5) * (this.cssWidth || 1);
+      sy = (-this._tmpV3.y * 0.5 + 0.5) * (this.cssHeight || 1);
+      if (sx < minx) minx = sx; if (sx > maxx) maxx = sx;
+      if (sy < miny) miny = sy; if (sy > maxy) maxy = sy;
+      any = true;
+    }
+    if (!any) return null;
+    return {
+      x: minx, y: miny, w: maxx - minx, h: maxy - miny,
+      cx: (minx + maxx) / 2, cy: (miny + maxy) / 2
+    };
   };
 
   /* ray for a screen position (CSS pixels relative to canvas) */
@@ -523,6 +594,7 @@
   Renderer.prototype.render = function (state) {
     this.resize();
     this._gridGroup.visible = this.showGrid;
+    this._workGridGroup.visible = this.showGrid;
     this._axesGroup.visible = true;
 
     if (state.preview) {
