@@ -132,6 +132,24 @@ input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border-radius: 
 .status-line.ok { color: #7bd88a; }
 .status-line.err { color: #f08b8b; }
 
+/* user model library */
+.lib-row {
+  display: flex; align-items: center; margin-top: 5px;
+  background: #131922; border: 1px solid var(--border); border-radius: 6px;
+  padding: 2px 2px 2px 8px;
+}
+.lib-name {
+  flex: 1; min-width: 0; text-align: left; background: transparent; border: none;
+  color: var(--text); font-size: 12.5px; padding: 8px 4px; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; outline: none;
+}
+.lib-name:active { color: var(--accent); }
+.lib-meta { color: var(--muted); font-size: 10.5px; margin: 0 4px; flex: 0 0 auto; }
+.lib-del { font-size: 17px; padding: 4px 8px; color: #e7a0a0; }
+#lib-list { margin: 4px 0 2px 0; }
+#btn-merge { margin-top: 6px; }
+#btn-select-all { margin: 6px 0 2px 0; }
+
 /* object list */
 .obj-row {
   display: flex; align-items: center; padding: 5px 4px 5px 8px;
@@ -262,14 +280,18 @@ body.hide-right #viewbar { right: auto; }
   #panel-left { transform: translateX(-104%); display: flex; flex-direction: column; }
   #panel-left > .sect { flex: 0 0 auto; }
   .sect-create { order: 1; }
-  .sect-tools { order: 2; }
-  .sect-objects { order: 3; }
-  .sect-props { order: 4; }
-  .sect-bool { order: 5; }
-  .sect-ops { order: 6; }
-  .sect-sketch { order: 7; }
-  .sect-revolve { order: 8; }
-  .sect-file { order: 9; }
+  .sect-library { order: 2; }
+  .sect-tools { order: 3; }
+  .sect-quick { order: 4; }
+  .sect-objects { order: 5; }
+  .sect-props { order: 6; }
+  .sect-bool { order: 7; }
+  .sect-ops { order: 8; }
+  .sect-sketch { order: 9; }
+  .sect-revolve { order: 10; }
+  .sect-file { order: 11; }
+  .lib-name { font-size: 13px; padding: 10px 4px; }
+  .lib-del { font-size: 19px; padding: 6px 10px; }
   #panel-right { transform: translateX(104%); }
   body.left-open #panel-left { transform: translateX(0); }
   body.right-open #panel-right { transform: translateX(0); }

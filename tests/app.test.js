@@ -140,6 +140,20 @@ var dom = new JSDOM(fs.readFileSync(path.join(webDir, 'index.html'), 'utf8'), {
     window.URL.createObjectURL = function () { return 'blob:test'; };
     window.URL.revokeObjectURL = function () { };
     window.confirm = function () { return true; };
+    /* jsdom blocks localStorage on opaque file:// origins; provide a memory shim for tests */
+    var memStore = {};
+    var shimStorage = {
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(memStore, k) ? memStore[k] : null; },
+      setItem: function (k, v) { memStore[k] = String(v); },
+      removeItem: function (k) { delete memStore[k]; },
+      clear: function () { memStore = {}; }
+    };
+    try {
+      window.localStorage.setItem('__probe', '1');
+      window.localStorage.removeItem('__probe');
+    } catch (e) {
+      Object.defineProperty(window, 'localStorage', { configurable: true, value: shimStorage });
+    }
     window.fakeGL = fakeGL();
     window._glContextRequests = [];
     window.HTMLCanvasElement.prototype.getContext = function (type) {
@@ -733,6 +747,175 @@ async function run() {
   doc.body.classList.remove('left-open');
   Object.defineProperty(win, 'innerWidth', { value: prevInnerW, configurable: true, writable: true });
   console.log('  mobile drawer stays open + no view jump — OK');
+
+  // ===== personal model library + quick CAD operations (clean scene) =====
+  click($('btn-new')); /* confirm() always true in JSDOM */
+  assert.strictEqual(App.objects.length, 0, 'new empty project for library tests');
+  click(doc.querySelector('[data-prim="box"]'));
+  var libBox = App.objects[0];
+  assert(Math.abs(CAD.mesh.volume(libBox.mesh) - 18000) < 1, 'fresh box volume');
+
+  // 11) save selected body to personal library -> appears in left panel + localStorage
+  var libName = $('lib-name');
+  libName.value = 'Мой бокс';
+  click($('btn-lib-save'));
+  var libRows = doc.querySelectorAll('#lib-list .lib-row');
+  assert.strictEqual(libRows.length, 1, 'one library row rendered');
+  assert(libRows[0].querySelector('.lib-name').textContent === 'Мой бокс', 'library row shows model name');
+  var storedRaw = win.localStorage.getItem('webcad3d_library_v1');
+  assert(storedRaw && storedRaw.indexOf('Мой бокс') >= 0, 'library persisted in localStorage');
+  var storedLib = JSON.parse(storedRaw);
+  assert.strictEqual(storedLib.length, 1, 'one stored model');
+  assert(storedLib[0].objects.length === 1 && storedLib[0].objects[0].mesh.pos.length === 108, 'stored mesh data (12 tris * 9 floats)');
+  assert($('lib-name').value === '', 'library name input cleared after save');
+  assert($('lib-empty').className.indexOf('hidden') >= 0, 'empty hint hidden when library has models');
+  console.log('  library save + persist — OK');
+
+  // 12) tapping a library model inserts it into the scene centered, undoable
+  var countBeforeInsert = App.objects.length;
+  click(libRows[0].querySelector('.lib-name'));
+  assert.strictEqual(App.objects.length, countBeforeInsert + 1, 'library insert adds object');
+  var inserted = App.objects[App.objects.length - 1];
+  assert(Math.abs(inserted.pos[0]) < 1e-6 && Math.abs(inserted.pos[1]) < 1e-6 && Math.abs(inserted.pos[2]) < 1e-6,
+    'library model centered on bed: ' + inserted.pos.join(','));
+  assert(Math.abs(CAD.mesh.volume(inserted.mesh) - 18000) < 1, 'inserted geometry preserves volume');
+  assert(App.selected.length === 1 && App.selected[0] === inserted.id, 'inserted model selected');
+  click($('btn-undo'));
+  assert.strictEqual(App.objects.length, countBeforeInsert, 'undo removes library insert');
+  console.log('  library insert + undo — OK');
+
+  // 13) saving a multi-object selection keeps all parts; save all when nothing selected; overwrite same name
+  click(doc.querySelector('[data-prim="cylinder"]'));
+  var cylOb = App.objects[App.objects.length - 1];
+  cylOb.pos = [40, 10, 0];
+  App.multiSelect = true;
+  App.selected = [libBox.id, cylOb.id];
+  App.syncSelection();
+  libName.value = 'Два тела';
+  click($('btn-lib-save'));
+  var lib2 = App.library.list();
+  assert.strictEqual(lib2.length, 2, 'second model saved');
+  assert.strictEqual(lib2[0].name, 'Два тела', 'newest model first');
+  assert.strictEqual(lib2[0].objects.length, 2, 'multi-selection saved as 2 objects');
+  // overwrite same name does not duplicate
+  App.selected = [libBox.id];
+  libName.value = 'Два тела';
+  click($('btn-lib-save'));
+  assert.strictEqual(App.library.list().length, 2, 'same name overwrites existing entry');
+  assert.strictEqual(App.library.list()[0].objects.length, 1, 'overwritten entry has new contents');
+  // single selected object + empty name -> auto-name from the object
+  App.selected = [libBox.id];
+  App.multiSelect = false;
+  App.syncSelection();
+  App.objects[0].name = 'Автоимя';
+  libName.value = '';
+  click($('btn-lib-save'));
+  assert.strictEqual(App.library.list().length, 3, 'auto-named model saved');
+  assert.strictEqual(App.library.list()[0].name, 'Автоимя', 'auto name from object when input empty');
+  // no selection at all -> saves the whole visible scene as a group
+  App.selected = [];
+  App.syncSelection();
+  libName.value = 'Вся сцена';
+  click($('btn-lib-save'));
+  var sceneEntry = null, allLib = App.library.list(), li;
+  for (li = 0; li < allLib.length; li++) if (allLib[li].name === 'Вся сцена') sceneEntry = allLib[li];
+  assert(sceneEntry && sceneEntry.objects.length === 2, 'save-all without selection saves 2 scene objects');
+  // multi-object insert preserves relative positions (centered as a group)
+  App.selected = [App.objects[0], App.objects[1]];
+  libName.value = 'Группа';
+  click($('btn-lib-save'));
+  var grpEntry = null; allLib = App.library.list();
+  for (li = 0; li < allLib.length; li++) if (allLib[li].name === 'Группа') grpEntry = allLib[li];
+  assert(grpEntry && grpEntry.objects.length === 2, 'group model has 2 objects');
+  var beforeGroupInsert = App.objects.length;
+  App.library.insert(grpEntry.id);
+  assert.strictEqual(App.objects.length, beforeGroupInsert + 2, 'group insert adds 2 objects');
+  var g1 = App.objects[App.objects.length - 2], g2 = App.objects[App.objects.length - 1];
+  assert(Math.abs((g2.pos[0] - g1.pos[0]) - (App.objects[1].pos[0] - App.objects[0].pos[0])) < 1e-6,
+    'group relative layout preserved');
+  click($('btn-undo'));
+  console.log('  library multi-object + overwrite + save-all + group insert — OK');
+
+  // 14) delete from library -> removed from list and storage
+  var delBtn = doc.querySelector('#lib-list .lib-del');
+  assert(delBtn, 'library delete button rendered');
+  var libCountBefore = App.library.list().length;
+  click(delBtn);
+  assert.strictEqual(App.library.list().length, libCountBefore - 1, 'library delete removes entry');
+  assert.strictEqual(JSON.parse(win.localStorage.getItem('webcad3d_library_v1')).length, libCountBefore - 1,
+    'library delete persisted');
+  console.log('  library delete — OK');
+
+  // 15) drill hole through box: volume drops by cylinder, undo restores
+  click($('btn-new'));
+  click(doc.querySelector('[data-prim="box"]'));
+  var hb = App.objects[0];
+  var volH0 = Math.abs(CAD.mesh.volume(hb.mesh));
+  setVal('hole-d', '6');
+  setVal('hole-depth', '0');
+  click($('btn-hole'));
+  var volH1 = Math.abs(CAD.mesh.volume(hb.mesh));
+  var expectedVol = volH0 - Math.PI * 9 * 20; /* r=3, through h=20 */
+  assert(Math.abs(volH1 - expectedVol) < 40, 'through hole volume ~' + expectedVol.toFixed(0) + ', got ' + volH1.toFixed(0));
+  assert(hb.mesh.count / 3 > 12, 'hole mesh has more triangles');
+  click($('btn-undo'));
+  hb = App.objects[0];
+  assert(Math.abs(Math.abs(CAD.mesh.volume(hb.mesh)) - volH0) < 1, 'undo hole restores volume');
+  // blind hole: depth 5 removes much less
+  App.selectOnly(hb.id);
+  setVal('hole-depth', '5');
+  click($('btn-hole'));
+  var volBlind = Math.abs(CAD.mesh.volume(App.objects[0].mesh));
+  var expectedBlind = volH0 - Math.PI * 9 * 5;
+  assert(Math.abs(volBlind - expectedBlind) < 40, 'blind hole volume ~' + expectedBlind.toFixed(0) + ', got ' + volBlind.toFixed(0));
+  click($('btn-undo'));
+  console.log('  drill hole (through + blind) + undo — OK');
+
+  // 16) rotate 90° buttons + center on bed + merge + select all
+  hb = App.objects[0];
+  App.selectOnly(hb.id);
+  click(doc.querySelector('[data-rot90="0"]'));
+  assert.strictEqual(App.objects[0].rot[0], 90, 'rot X = 90');
+  click(doc.querySelector('[data-rot90="0"]'));
+  assert.strictEqual(App.objects[0].rot[0], 180, 'rot X = 180 after second click');
+  click(doc.querySelector('[data-rot90="2"]'));
+  assert.strictEqual(App.objects[0].rot[2], 90, 'rot Z = 90');
+  click($('btn-undo'));
+  click($('btn-undo'));
+  click($('btn-undo'));
+  hb = App.objects[0];
+  assert.strictEqual(hb.rot[0], 0, 'undo restores rotation');
+  hb.pos = [55, -42, 0];
+  App.selectOnly(hb.id);
+  click($('btn-center'));
+  assert(App.objects[0].pos[0] === 0 && App.objects[0].pos[1] === 0 && App.objects[0].pos[2] === 0,
+    'center on bed sets X/Y to 0');
+  // merge two bodies into one mesh
+  click($('btn-dup'));
+  var mergedCountBefore = App.objects.length;
+  var totalTrisBefore = App.objects[0].mesh.count + App.objects[1].mesh.count;
+  click($('btn-select-all'));
+  assert.strictEqual(App.selected.length, App.objects.length, 'select all selects every object');
+  assert(App.multiSelect === true, 'select all enables multi-select');
+  click($('btn-merge'));
+  assert.strictEqual(App.objects.length, mergedCountBefore - 1, 'merge combines 2 objects into 1');
+  assert.strictEqual(App.objects[0].mesh.count, totalTrisBefore, 'merged mesh keeps all triangles');
+  assert(App.objects[0].name === 'Объединено', 'merged object named');
+  click($('btn-undo'));
+  assert.strictEqual(App.objects.length, mergedCountBefore, 'undo merge restores objects');
+  console.log('  rotate 90 / center / merge / select-all — OK');
+
+  // 17) new controls reachable on phone (inside left panel)
+  ['btn-lib-save', 'lib-name', 'lib-list', 'btn-hole', 'hole-d', 'hole-depth',
+   'btn-center', 'btn-merge', 'btn-select-all'].forEach(function (id) {
+    var el = $(id);
+    assert(el, id + ' exists');
+    assert(leftPanel.contains(el), id + ' inside #panel-left');
+  });
+  assert(doc.querySelectorAll('[data-rot90]').length === 3, '3 rotate-90 buttons');
+  assert(leftPanel.querySelector('.sect-library'), 'library section in left panel');
+  assert(leftPanel.querySelector('.sect-quick'), 'quick ops section in left panel');
+  console.log('  library + quick ops phone reachability — OK');
 
   console.log('app.test.js: ALL TESTS PASSED');
 }

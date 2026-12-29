@@ -260,10 +260,10 @@
     return out;
   }
 
-  function serializeProject(decimals) {
+  function serializeObjects(list, decimals) {
     var objs = [], i;
-    for (i = 0; i < App.objects.length; i++) {
-      var ob = App.objects[i];
+    for (i = 0; i < list.length; i++) {
+      var ob = list[i];
       objs.push({
         name: ob.name,
         pos: ob.pos, rot: ob.rot, scale: ob.scale,
@@ -274,7 +274,11 @@
         }
       });
     }
-    return { v: 1, app: 'WebCAD 3D', objects: objs };
+    return objs;
+  }
+
+  function serializeProject(decimals) {
+    return { v: 1, app: 'WebCAD 3D', objects: serializeObjects(App.objects, decimals) };
   }
 
   function applyProject(data) {
@@ -328,6 +332,161 @@
       if (!raw) return null;
       return JSON.parse(raw);
     } catch (e) { return null; }
+  }
+
+  /* ================= personal model library (localStorage) ================= */
+
+  var LIB_KEY = 'webcad3d_library_v1';
+
+  function libRead() {
+    try {
+      var raw = global.localStorage.getItem(LIB_KEY);
+      if (!raw) return [];
+      var arr = JSON.parse(raw);
+      if (!arr || Object.prototype.toString.call(arr) !== '[object Array]') return [];
+      var out = [], i;
+      for (i = 0; i < arr.length; i++) {
+        var m = arr[i];
+        if (m && m.name && m.objects && m.objects.length) out.push(m);
+      }
+      return out;
+    } catch (e) { return []; }
+  }
+
+  function libWrite(list) {
+    try {
+      global.localStorage.setItem(LIB_KEY, JSON.stringify(list));
+      return true;
+    } catch (e) {
+      toast('Не удалось сохранить: нет места в хранилище браузера');
+      return false;
+    }
+  }
+
+  function refreshLibrary() {
+    var listEl = $('lib-list');
+    if (!listEl) return;
+    var lib = libRead();
+    listEl.innerHTML = '';
+    var empty = $('lib-empty');
+    if (empty) empty.className = lib.length ? 'hint hidden' : 'hint';
+    for (var i = 0; i < lib.length; i++) {
+      (function (m) {
+        var row = document.createElement('div');
+        row.className = 'lib-row';
+        var btn = document.createElement('button');
+        btn.className = 'lib-name';
+        btn.textContent = m.name;
+        btn.title = 'Добавить модель в сцену';
+        var meta = document.createElement('span');
+        meta.className = 'lib-meta';
+        meta.textContent = (m.objects ? m.objects.length : 0) + ' тел';
+        var del = document.createElement('button');
+        del.className = 'obj-btn lib-del';
+        del.textContent = '×';
+        del.title = 'Удалить из библиотеки';
+        on(btn, 'click', function () { insertLibraryModel(m.id); });
+        on(del, 'click', function (e) {
+          e.stopPropagation();
+          removeLibraryModel(m.id);
+        });
+        row.appendChild(btn); row.appendChild(meta); row.appendChild(del);
+        listEl.appendChild(row);
+      })(lib[i]);
+    }
+  }
+
+  function saveToLibrary() {
+    var sel = getSelectedObjects();
+    var items = sel.length ? sel : App.objects.filter(function (ob) { return ob.visible; });
+    if (!items.length) { toast('Сцена пуста — сохранять нечего'); return; }
+    var nameEl = $('lib-name');
+    var name = (nameEl && nameEl.value ? nameEl.value : '').replace(/^\s+|\s+$/g, '');
+    if (!name) name = items.length === 1 ? items[0].name : ('Модель ' + (libRead().length + 1));
+    var entry = {
+      id: 'm' + Date.now() + Math.floor(Math.random() * 10000),
+      name: name,
+      ts: Date.now(),
+      objects: serializeObjects(items, 3)
+    };
+    var lib = libRead();
+    var replaced = false, i;
+    for (i = 0; i < lib.length; i++) {
+      if (String(lib[i].name).toLowerCase() === name.toLowerCase()) {
+        entry.id = lib[i].id;
+        lib[i] = entry;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) lib.unshift(entry);
+    var raw = '';
+    try { raw = JSON.stringify(lib); } catch (e) { raw = ''; }
+    if (raw.length > 3000000) { toast('Слишком большая библиотека — удалите старые модели'); return; }
+    if (!libWrite(lib)) return;
+    if (nameEl) nameEl.value = '';
+    refreshLibrary();
+    toast((replaced ? 'Обновлено в библиотеке: ' : 'Сохранено в библиотеку: ') + name);
+  }
+
+  function insertLibraryModel(id) {
+    var lib = libRead(), m = null, i;
+    for (i = 0; i < lib.length; i++) if (lib[i].id === id) { m = lib[i]; break; }
+    if (!m) { toast('Модель не найдена'); refreshLibrary(); return; }
+    var built = [], minx = 1e30, miny = 1e30, minz = 1e30, maxx = -1e30, maxy = -1e30, maxz = -1e30;
+    for (i = 0; i < m.objects.length; i++) {
+      var o = m.objects[i];
+      if (!o || !o.mesh || !o.mesh.pos || !o.mesh.norm ||
+          o.mesh.pos.length !== o.mesh.norm.length || o.mesh.pos.length % 9 !== 0) continue;
+      var mesh;
+      try {
+        mesh = CAD.mesh.makeMesh(new Float32Array(o.mesh.pos), new Float32Array(o.mesh.norm));
+      } catch (e) { continue; }
+      var pos = (o.pos && o.pos.length === 3 ? o.pos : [0, 0, 0]).slice();
+      var rot = (o.rot && o.rot.length === 3 ? o.rot : [0, 0, 0]).slice();
+      var scale = (o.scale && o.scale.length === 3 ? o.scale : [1, 1, 1]).slice();
+      var mat = M4.fromTRS(pos, rot, scale);
+      var b = mesh.bbox, c;
+      for (c = 0; c < 8; c++) {
+        var p = M4.transformPoint(mat, [
+          (c & 1) ? b[3] : b[0], (c & 2) ? b[4] : b[1], (c & 4) ? b[5] : b[2]
+        ]);
+        if (p[0] < minx) minx = p[0]; if (p[0] > maxx) maxx = p[0];
+        if (p[1] < miny) miny = p[1]; if (p[1] > maxy) maxy = p[1];
+        if (p[2] < minz) minz = p[2]; if (p[2] > maxz) maxz = p[2];
+      }
+      built.push({ o: o, mesh: mesh, pos: pos, rot: rot, scale: scale });
+    }
+    if (!built.length) { toast('В записи библиотеки нет корректной геометрии'); return; }
+    var sx = -(minx + maxx) / 2, sy = -(miny + maxy) / 2, sz = -minz;
+    snapshot();
+    var newIds = [];
+    for (i = 0; i < built.length; i++) {
+      var it = built[i];
+      var ob = addObject(it.o.name || m.name, it.mesh, {
+        pos: [it.pos[0] + sx, it.pos[1] + sy, it.pos[2] + sz],
+        rot: it.rot, scale: it.scale,
+        color: it.o.color && it.o.color.length === 3 ? it.o.color : undefined,
+        visible: it.o.visible !== false
+      });
+      newIds.push(ob.id);
+    }
+    App.selected = newIds;
+    App.syncSelection();
+    commit();
+    toast('Добавлено из библиотеки: ' + m.name + ' (' + newIds.length + ')');
+  }
+
+  function removeLibraryModel(id) {
+    var lib = libRead(), out = [], removed = null, i;
+    for (i = 0; i < lib.length; i++) {
+      if (lib[i].id === id) removed = lib[i]; else out.push(lib[i]);
+    }
+    if (!removed) return;
+    if (global.confirm && !global.confirm('Удалить «' + removed.name + '» из библиотеки?')) return;
+    if (!libWrite(out)) return;
+    refreshLibrary();
+    toast('Удалено из библиотеки: ' + removed.name);
   }
 
   /* ================= file IO ================= */
@@ -762,6 +921,119 @@
     }
     commit();
     toast('Отражено по оси ' + 'XYZ'.charAt(axis));
+  }
+
+  /* quick CAD operations on the selected object(s) */
+
+  function objectWorldBBox(ob) {
+    var b = ob.mesh.bbox;
+    var minx = 1e30, miny = 1e30, minz = 1e30, maxx = -1e30, maxy = -1e30, maxz = -1e30;
+    for (var c = 0; c < 8; c++) {
+      var p = M4.transformPoint(ob.matrix, [
+        (c & 1) ? b[3] : b[0], (c & 2) ? b[4] : b[1], (c & 4) ? b[5] : b[2]
+      ]);
+      if (p[0] < minx) minx = p[0]; if (p[0] > maxx) maxx = p[0];
+      if (p[1] < miny) miny = p[1]; if (p[1] > maxy) maxy = p[1];
+      if (p[2] < minz) minz = p[2]; if (p[2] > maxz) maxz = p[2];
+    }
+    return [minx, miny, minz, maxx, maxy, maxz];
+  }
+
+  /* cut a cylindrical hole through/into the middle of the selected body from the top */
+  function drillHole() {
+    var sel = getSelectedObjects();
+    if (sel.length !== 1) { toast('Выберите одно тело для отверстия'); return; }
+    var A = sel[0];
+    var d = clamp(readNum('hole-d', 6), 0.4, 200);
+    var depth = readNum('hole-depth', 0);
+    if (!(depth > 0)) depth = 0;
+    var wb = objectWorldBBox(A);
+    var h = wb[5] - wb[2];
+    var through = depth <= 0 || depth >= h - 0.01;
+    var cutBottom = through ? wb[2] - 1 : wb[5] - depth;
+    var cutH = through ? h + 2 : depth + 1;
+    var cutter = CAD.mesh.cylinder(d / 2, cutH, 48);
+    var cutMat = M4.translate((wb[0] + wb[3]) / 2, (wb[1] + wb[4]) / 2, cutBottom);
+    setStatus('Отверстие Ø' + d + ' мм…');
+    var res;
+    try {
+      res = CAD.csg.apply('subtract', A.mesh, A.matrix, cutter, cutMat);
+    } catch (e) {
+      console.error(e);
+      toast('Ошибка отверстия: ' + (e && e.message ? e.message : e));
+      updateInfo();
+      return;
+    }
+    if (!res.count) { toast('Отверстие не пересекает тело'); updateInfo(); return; }
+    snapshot();
+    A.mesh = res;
+    A.pos = [0, 0, 0];
+    A.rot = [0, 0, 0];
+    A.scale = [1, 1, 1];
+    updateMatrix(A);
+    commit();
+    toast('Отверстие Ø' + d + ' мм ' + (through ? 'насквозь' : 'глубиной ' + depth + ' мм') +
+      ': ' + (res.count / 3) + ' треугольников');
+  }
+
+  function rotateSelected90(axis) {
+    var sel = getSelectedObjects();
+    if (!sel.length) { toast('Ничего не выбрано'); return; }
+    snapshot();
+    for (var i = 0; i < sel.length; i++) {
+      var v = sel[i].rot[axis] + 90;
+      sel[i].rot[axis] = ((v % 360) + 360) % 360;
+      updateMatrix(sel[i]);
+    }
+    commit();
+    toast('Поворот на 90° по оси ' + 'XYZ'.charAt(axis));
+  }
+
+  function centerOnBed() {
+    var sel = getSelectedObjects();
+    if (!sel.length) { toast('Ничего не выбрано'); return; }
+    snapshot();
+    for (var i = 0; i < sel.length; i++) {
+      sel[i].pos[0] = 0;
+      sel[i].pos[1] = 0;
+      updateMatrix(sel[i]);
+    }
+    commit();
+    toast('Выбранное в центре стола');
+  }
+
+  /* concatenate selected meshes into one object (world transforms baked) */
+  function mergeSelected() {
+    var sel = getSelectedObjects();
+    if (sel.length < 2) { toast('Выберите минимум два объекта (на телефоне включите «Выбор нескольких»)'); return; }
+    var items = [], i;
+    for (i = 0; i < sel.length; i++) items.push({ mesh: sel[i].mesh, matrix: sel[i].matrix });
+    var merged = CAD.mesh.merge(items);
+    snapshot();
+    var removeSet = {};
+    for (i = 0; i < sel.length; i++) removeSet[sel[i].id] = true;
+    var rest = [];
+    for (i = 0; i < App.objects.length; i++) if (!removeSet[App.objects[i].id]) rest.push(App.objects[i]);
+    App.objects = rest;
+    var ob = addObject('Объединено', merged);
+    App.selected = [ob.id];
+    App.syncSelection();
+    commit();
+    toast('Слито в один объект: ' + sel.length + ' тел, ' + (merged.count / 3) + ' треугольников');
+  }
+
+  function selectAllObjects() {
+    if (!App.objects.length) { toast('Сцена пуста'); return; }
+    var ids = [], i;
+    for (i = 0; i < App.objects.length; i++) if (App.objects[i].visible) ids.push(App.objects[i].id);
+    if (!ids.length) { toast('Все объекты скрыты'); return; }
+    App.multiSelect = true;
+    App.selected = ids;
+    App.syncSelection();
+    refreshObjectList();
+    refreshProps();
+    requestRender();
+    toast('Выбрано объектов: ' + ids.length);
   }
 
   function newProject() {
@@ -1223,6 +1495,22 @@
     on($('btn-new'), 'click', newProject);
     on($('btn-sketch'), 'click', createSketch);
     on($('btn-revolve'), 'click', createRevolve);
+
+    /* personal model library */
+    on($('btn-lib-save'), 'click', saveToLibrary);
+    on($('lib-name'), 'keydown', function (e) {
+      if (e.key === 'Enter' || e.keyCode === 13) { saveToLibrary(); if (e.preventDefault) e.preventDefault(); }
+    });
+
+    /* quick operations */
+    on($('btn-hole'), 'click', drillHole);
+    on($('btn-center'), 'click', centerOnBed);
+    on($('btn-merge'), 'click', mergeSelected);
+    els = document.querySelectorAll('[data-rot90]');
+    for (i = 0; i < els.length; i++) {
+      on(els[i], 'click', function () { rotateSelected90(parseInt(this.getAttribute('data-rot90'), 10) || 0); });
+    }
+    on($('btn-select-all'), 'click', selectAllObjects);
 
     /* booleans */
     els = document.querySelectorAll('[data-bool]');
@@ -1838,6 +2126,13 @@
   }
   App.requestRender = requestRender;
   App.toast = toast;
+  App.library = {
+    list: libRead,
+    save: saveToLibrary,
+    insert: insertLibraryModel,
+    remove: removeLibraryModel,
+    refresh: refreshLibrary
+  };
 
   function refreshUI() {
     refreshObjectList();
@@ -1888,6 +2183,7 @@
     bindUI();
     bindCanvas();
     loadInitialScene();
+    refreshLibrary();
     refreshUI();
     fitView();
     requestRender();

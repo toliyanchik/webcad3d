@@ -191,7 +191,87 @@ function testErrors() {
   });
 }
 
-testBox().then(testCylinderInfill0).then(testErrors).then(function () {
+function testParams() {
+  var b = boxMesh(20, 20, 10);
+  var jobs = [
+    runSlicer(b, { layer_h: 0.3 }),
+    runSlicer(b, { walls: 1 }),
+    runSlicer(b, { walls: 3 }),
+    runSlicer(b, { infill: 0 }),
+    runSlicer(b, { infill: 0.5 }),
+    runSlicer(b, { mult: 1.2 }),
+    runSlicer(b, { retract: 0 }),
+    runSlicer(b, {}),
+    runSlicer(b, { temp_nozzle: 215, temp_bed: 70, speed_print: 60, speed_travel: 150 })
+  ];
+  function countType(st, type) {
+    var n = 0;
+    for (var i = 0; i < st.moves.length; i++) if (st.moves[i].type === type) n++;
+    return n;
+  }
+  return Promise.all(jobs).then(function (r) {
+    /* layer height: ceil(10 / 0.3) = 34 layers */
+    assert.strictEqual(r[0].layers, 34, 'layer_h 0.3 -> 34 layers, got ' + r[0].layers);
+    assert.strictEqual(parseStats(r[0].gcode).layers, 34, 'layer_h 0.3 gcode markers');
+    var zLines = r[0].gcode.match(/^;Z:[\d.]+/gm) || [];
+    assert.strictEqual(zLines.length, 34, 'one ;Z marker per layer');
+
+    /* wall count: more perimeters -> more inner-wall extrusion */
+    var sW1 = parseStats(r[1].gcode), sW3 = parseStats(r[2].gcode);
+    var inner1 = countType(sW1, 'WALL-INNER'), inner3 = countType(sW3, 'WALL-INNER');
+    assert(inner1 === 0, 'walls 1 -> no inner perimeter, got ' + inner1);
+    assert(inner3 > 100, 'walls 3 -> many inner perimeter moves, got ' + inner3);
+    var outer1 = countType(sW1, 'WALL-OUTER'), outer3 = countType(sW3, 'WALL-OUTER');
+    assert(outer1 > 0 && outer3 > 0, 'outer wall present both');
+    assert(inner3 + outer3 > outer1, 'walls 3 total wall moves exceed walls 1');
+
+    /* infill density: 50% must produce far more infill moves than 0% */
+    var sI0 = parseStats(r[3].gcode), sI50 = parseStats(r[4].gcode);
+    var inf0 = countType(sI0, 'INFILL'), inf50 = countType(sI50, 'INFILL');
+    assert.strictEqual(inf0, 0, 'infill 0 -> no INFILL moves');
+    assert(inf50 > 40, 'infill 50% -> plenty of infill moves: ' + inf50);
+
+    /* flow multiplier: 1.2 increases total extrusion ~20% */
+    var sBase = parseStats(r[7].gcode), sMult = parseStats(r[5].gcode);
+    var ratio = sMult.maxE / sBase.maxE;
+    assert(ratio > 1.10 && ratio < 1.25, 'mult 1.2 raises E by ~20%: ratio=' + ratio.toFixed(3));
+
+    /* retraction: enabled by default (F2400 retract moves), off with retract=0 */
+    assert(/F2400/.test(r[7].gcode), 'default retract emits F2400 moves');
+    assert(!/F2400/.test(r[6].gcode), 'retract=0 emits no retract moves');
+
+    /* temperatures and speeds are written into G-code */
+    assert(/M109 S215 T0/.test(r[8].gcode), 'custom nozzle temp written');
+    assert(/M190 S70/.test(r[8].gcode), 'custom bed temp written');
+    assert(/F3600/.test(r[8].gcode), 'print speed 60 mm/s -> F3600');
+    assert(/F9000/.test(r[8].gcode), 'travel speed 150 mm/s -> F9000');
+    console.log('  params: layer height, walls, infill, flow, retract, temps/speeds — OK');
+  });
+}
+
+function testMoreErrors() {
+  return WebAssembly.instantiate(new Uint8Array(fs.readFileSync(path.join(root, 'web', 'slicer.wasm'))), {}).then(function (res) {
+    var ex = res.instance.exports;
+    /* flat mesh (zero height) -> -3 */
+    var flat = boxMesh(10, 10, 0);
+    var ptr = ex.mesh_ptr() >>> 0;
+    new Float32Array(ex.memory.buffer, ptr, flat.length).set(flat);
+    assert.strictEqual(ex.slice(flat.length / 9), -3, 'flat mesh error -3');
+    /* too many triangles -> -2 (checked before touching memory) */
+    assert.strictEqual(ex.slice(200001), -2, 'too many triangles error -2');
+    /* set_param ignores out-of-range index and nan-ish values are clamped safely */
+    ex.set_param(99, 123);
+    ex.set_param(0, 0.001); /* too small layer height gets clamped to 0.02 inside slice */
+    var b = boxMesh(10, 10, 2);
+    new Float32Array(ex.memory.buffer, ptr, b.length).set(b);
+    var len = ex.slice(b.length / 9);
+    assert(len > 0, 'slice still works after clamping tiny layer height');
+    assert(ex.layer_count() === 100, '0.001mm clamped to 0.02 -> 100 layers, got ' + ex.layer_count());
+    console.log('  errors: empty/flat/too-many triangles + param clamping — OK');
+  });
+}
+
+testBox().then(testCylinderInfill0).then(testParams).then(testErrors).then(testMoreErrors).then(function () {
   console.log('slicer.test.js: ALL TESTS PASSED');
 }).catch(function (e) {
   console.error('slicer.test.js FAILED:', e && e.stack || e);

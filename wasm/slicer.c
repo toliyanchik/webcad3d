@@ -158,7 +158,7 @@ static f32 g_wall_w;
 static f32 g_mult; /* extra extrusion multiplier */
 
 static void retract_now(void) {
-    if (g_retracted) return;
+    if (g_retracted || p_retract <= 0.0001f) return;
     g_cur_e -= p_retract;
     puts_("G1 ");
     emit_axis('E', g_cur_e, 4);
@@ -166,7 +166,7 @@ static void retract_now(void) {
     g_retracted = 1;
 }
 static void unretract_now(void) {
-    if (!g_retracted) return;
+    if (!g_retracted || p_retract <= 0.0001f) { g_retracted = 0; return; }
     g_cur_e += p_retract;
     puts_("G1 ");
     emit_axis('E', g_cur_e, 4);
